@@ -79,8 +79,8 @@ protected:
         dbc.wrapped_dbc = static_cast<SQLHDBC>(&base_dbc);
         dbc.conn_status = CONN_CONNECTED;
         dbc.transaction_status = TRANSACTION_CLOSED;
-        dbc.plugin_service = std::make_shared<PluginService>(
-            base_driver_, &env_, std::map<std::string, std::string>{});
+        dbc.service_container->SetPluginService(std::make_shared<PluginService>(
+            base_driver_, &env_, std::map<std::string, std::string>{}));
         env_.dbc_list.push_back(&dbc);
     }
 };

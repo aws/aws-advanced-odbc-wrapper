@@ -156,7 +156,7 @@ protected:
         dbcs_.push_back(std::make_unique<DBC>());
         DBC& dbc = *dbcs_.back();
         dbc.env = &env_;
-        dbc.plugin_service = std::make_shared<NoTopologyPluginService>(env_.driver_lib_loader, &env_);
+        dbc.service_container->SetPluginService(std::make_shared<NoTopologyPluginService>(env_.driver_lib_loader, &env_));
         return dbc;
     }
 
