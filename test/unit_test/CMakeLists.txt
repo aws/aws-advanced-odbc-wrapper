@@ -57,6 +57,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/dsql_occ_retry_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_guard_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/full_service_container_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/iam_auth_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/map_utils_test.cpp

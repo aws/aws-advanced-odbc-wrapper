@@ -24,6 +24,7 @@
 
 #include "../../driver/host_list_providers/cluster_topology_monitor.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/full_service_container.h"
 #include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
@@ -60,13 +61,19 @@ private:
     std::shared_ptr<OdbcHelper> test_odbc_helper_;
 };
 
+std::shared_ptr<FullServiceContainer> ContainerWith(const std::shared_ptr<PluginService>& plugin_service) {
+    auto container = std::make_shared<FullServiceContainer>();
+    container->SetPluginService(plugin_service);
+    return container;
+}
+
 // The monitor thread is never started. A topology refresh is recorded instead of waited for,
 // and the window is opened the same way the monitor thread does when it verifies a writer.
 class TestClusterTopologyMonitor : public ClusterTopologyMonitor {
 public:
     TestClusterTopologyMonitor(const std::shared_ptr<PluginService>& plugin_service, const std::chrono::milliseconds ignore_window)
         : ClusterTopologyMonitor(
-            plugin_service,
+            ContainerWith(plugin_service),
             nullptr,
             {{KEY_IGNORE_TOPOLOGY_REQUEST, std::to_string(ignore_window.count())}},
             "test-cluster",

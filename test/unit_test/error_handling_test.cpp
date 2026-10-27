@@ -24,6 +24,7 @@
 #include "../../driver/error.h"
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_strings.h"
 
@@ -498,7 +499,7 @@ TEST_F(ErrorHandlingTest, Connect_KeepsNameLengthCharactersOfANonAsciiName) {
 
 #ifdef UNICODE
 TEST_F(ErrorHandlingTest, SetCursorName_KeepsNameLengthCharactersOfANonAsciiName) {
-    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
+    dbc_->service_container->SetPluginService(std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, ""));
     SQLTCHAR name[] = {'c', 0xFC, 'r', 's', 'o', 'r', 'X', 0};
 
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetCursorName(stmt_, name, 6));
@@ -524,8 +525,8 @@ public:
 
 TEST_F(ErrorHandlingTest, ExecDirect_ZeroTextLengthReturnsInvalidLength) {
     ExecuteRecordingPlugin plugin;
-    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
-    dbc_->plugin_head = &plugin;
+    dbc_->service_container->SetPluginService(std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, ""));
+    dbc_->service_container->SetPluginManager(std::make_shared<PluginManager>(std::shared_ptr<BasePlugin>(&plugin, [](BasePlugin*) {})));
     SQLTCHAR text[] = {'S', 'E', 'L', 'E', 'C', 'T', ' ', '1', 0};
 
     EXPECT_EQ(SQL_ERROR, RDS_SQLExecDirect(stmt_, text, 0));
@@ -538,8 +539,8 @@ TEST_F(ErrorHandlingTest, ExecDirect_ZeroTextLengthReturnsInvalidLength) {
 // An empty or null text runs nothing: the plugin chain would take an empty text for SQLExecute.
 TEST_F(ErrorHandlingTest, ExecDirect_EmptyTextRunsNothing) {
     ExecuteRecordingPlugin plugin;
-    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
-    dbc_->plugin_head = &plugin;
+    dbc_->service_container->SetPluginService(std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, ""));
+    dbc_->service_container->SetPluginManager(std::make_shared<PluginManager>(std::shared_ptr<BasePlugin>(&plugin, [](BasePlugin*) {})));
     SQLTCHAR empty[] = {0};
     SQLTCHAR lead_nul[] = {0, 'x', 0};
     const struct {
@@ -563,7 +564,7 @@ TEST_F(ErrorHandlingTest, ExecDirect_EmptyTextRunsNothing) {
 // An ANSI app's lengths count bytes, and the text is read no further: "COMMITX" with a TextLength of 6 is a COMMIT.
 TEST_F(ErrorHandlingTest, ExecDirect_AnsiChainGetsTextLengthBytes) {
     ExecuteRecordingPlugin plugin;
-    dbc_->plugin_head = &plugin;
+    dbc_->service_container->SetPluginManager(std::make_shared<PluginManager>(std::shared_ptr<BasePlugin>(&plugin, [](BasePlugin*) {})));
     SQLTCHAR text[] = {'C', 'O', 'M', 'M', 'I', 'T', 'X', 0};
 
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLExecDirect(stmt_, text, 6));

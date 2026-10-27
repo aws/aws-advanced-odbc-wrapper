@@ -36,6 +36,7 @@
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/occ_retry_config.h"
 #include "../../driver/util/odbc_helper.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
 #include "common_mock_objects.h"
@@ -132,7 +133,7 @@ TEST_F(DsqlOccRetryConnectTest, OtherDatabase_RetryOn_Fails08001) {
     EXPECT_EQ("08001", dbc_->err->sqlstate);
     EXPECT_EQ(OCC_NEEDS_DSQL_MESSAGE, dbc_->err->error_msg);
     EXPECT_FALSE(env_->driver_lib_loader);
-    EXPECT_FALSE(dbc_->plugin_service);
+    EXPECT_FALSE(dbc_->service_container->GetPluginService());
 }
 
 namespace {
@@ -358,7 +359,7 @@ protected:
         const auto plugin_service = std::make_shared<testing::NiceMock<MockPluginService>>();
         ON_CALL(*plugin_service, GetOdbcHelper())
             .WillByDefault(testing::Return(std::make_shared<OdbcHelper>(lib_loader_, env_)));
-        dbc_->plugin_service = plugin_service;
+        dbc_->service_container->SetPluginService(plugin_service);
         dbc_->auto_commit = true;
         dbc_->transaction_status = TRANSACTION_CLOSED;
         dbc_->keep_prepared_text = true;  // as DsqlOccRetryPlugin sets it
@@ -401,12 +402,12 @@ TEST_F(DsqlOccRetryPluginTest, Prepare_FailureKeepsNoText) {
 // A direct execute replaces the prepared statement on the handle.
 TEST_F(DsqlOccRetryPluginTest, ExecDirect_DropsThePreparedText) {
     const auto chain = std::make_shared<ScriptedPlugin>(std::vector<Step>{Ok()});
-    dbc_->plugin_head = chain.get();
+    dbc_->service_container->SetPluginManager(std::make_shared<PluginManager>(chain));
     stmt_->prepared_text = "UPDATE t SET v = 1";
     TestText text("SELECT 1");
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLExecDirect(stmt_, text.Get(), SQL_NTS));
     EXPECT_TRUE(stmt_->prepared_text.empty());
-    dbc_->plugin_head = nullptr;
+    dbc_->service_container->SetPluginManager(nullptr);
 }
 
 // The message never decides on its own (XX000 can carry "(OC000)" and may have committed).
@@ -673,7 +674,8 @@ protected:
         dbc.conn_attr.insert_or_assign(KEY_BASE_DRIVER, FAKE_DRIVER_PATH);
         EXPECT_EQ(SQL_SUCCESS, RDS_InitializeConnection(&dbc, ""));
         kept_prepared_text_ = KeepsPreparedText(dbc);
-        return dynamic_cast<Plugin*>(dbc.plugin_head) != nullptr;
+        const std::shared_ptr<PluginManager> plugin_manager = dbc.service_container->GetPluginManager();
+        return plugin_manager && dynamic_cast<Plugin*>(plugin_manager->GetPluginChain().get()) != nullptr;
     }
 
     bool KeepsPreparedText(DBC& dbc) {

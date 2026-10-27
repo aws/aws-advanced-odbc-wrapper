@@ -49,6 +49,7 @@
 #include "../../driver/util/connection_string_helper.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/logger_wrapper.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
 
@@ -246,7 +247,8 @@ protected:
 TEST_F(DsqlAuthPluginDriverConnectTest, ReusedHandle_NextConnectGetsTheDsnsUser) {
     const ScopedEnvVars env({{"ODBCSYSINI", std::string(AWS_PROFILE_TEST_RESOURCES_DIR)}});
     DsqlAuthPlugin plugin(dbc_, mock_base_plugin_, mock_auth_provider_);
-    dbc_->plugin_head = &plugin;
+    dbc_->service_container->SetPluginManager(
+        std::make_shared<PluginManager>(std::shared_ptr<BasePlugin>(&plugin, [](BasePlugin*) {})));
     EXPECT_CALL(*mock_auth_provider_, GetToken(testing::_, testing::_, testing::_, testing::_,
         testing::_, testing::_))
         .WillRepeatedly(testing::Return(FRESH_TOKEN));
