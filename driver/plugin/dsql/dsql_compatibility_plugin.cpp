@@ -296,7 +296,7 @@ namespace {
         if (!HasWrappedHandle(dbc) || !dbc->statement_failed_in_transaction.exchange(false)) {
             return std::nullopt;
         }
-        const std::shared_ptr<OdbcHelper> helper = dbc->plugin_service->GetOdbcHelper();
+        const std::shared_ptr<OdbcHelper> helper = dbc->service_container->GetPluginService()->GetOdbcHelper();
         SQLHSTMT probe = SQL_NULL_HSTMT;
         if (!SQL_SUCCEEDED(helper->BaseAllocStmt(&dbc->wrapped_dbc, &probe).fn_result) || probe == SQL_NULL_HSTMT) {
             LOG(WARNING) << "[DSQL] A statement in this transaction failed, and the check before the commit couldn't "

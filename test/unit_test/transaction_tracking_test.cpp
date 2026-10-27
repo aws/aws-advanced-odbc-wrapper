@@ -22,6 +22,7 @@
 #include "../../driver/driver.h"
 #include "../../driver/odbcapi_rds_helper.h"
 #include "../../driver/plugin/default_plugin.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -104,7 +105,7 @@ protected:
     SQLRETURN ExecDirect(const std::string& text) {
         if (!default_plugin_) {
             default_plugin_ = std::make_shared<DefaultPlugin>(&dbc_);
-            dbc_.plugin_head = default_plugin_.get();
+            dbc_.service_container->SetPluginManager(std::make_shared<PluginManager>(default_plugin_));
         }
 #ifdef UNICODE
         const std::vector<uint16_t> utf16 = ConvertUTF8ToUTF16(text);
@@ -121,8 +122,8 @@ protected:
         dbc.wrapped_dbc = static_cast<SQLHDBC>(&base_dbc);
         dbc.conn_status = CONN_CONNECTED;
         dbc.transaction_status = TRANSACTION_CLOSED;
-        dbc.plugin_service = std::make_shared<PluginService>(
-            base_driver_, &env_, std::map<std::string, std::string>{});
+        dbc.service_container->SetPluginService(std::make_shared<PluginService>(
+            base_driver_, &env_, std::map<std::string, std::string>{}));
         env_.dbc_list.push_back(&dbc);
     }
 };

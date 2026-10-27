@@ -32,6 +32,7 @@
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/dsql_connection_validator.h"
 #include "../../driver/util/logger_wrapper.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/rds_lib_loader.h"
 
 namespace {
@@ -185,7 +186,7 @@ TEST_F(DsqlConnectionValidatorInitTest, AuroraOnlyPluginOnDsql_Fails08001BeforeT
     EXPECT_EQ("08001", dbc_->err->sqlstate);
     EXPECT_EQ(PluginsError("ENABLE_CLUSTER_FAILOVER", "RDS_AUTH_TYPE=DSQL"), dbc_->err->error_msg);
     EXPECT_FALSE(env_->driver_lib_loader);
-    EXPECT_FALSE(dbc_->plugin_service);
+    EXPECT_FALSE(dbc_->service_container->GetPluginService());
 }
 
 // The cluster ID is expanded before the base driver is loaded.
@@ -271,7 +272,8 @@ TEST_F(DsqlConnectionValidatorReuseTest, ReusedHandle_DsqlThenOther_Fails08001) 
 TEST_F(DsqlConnectionValidatorReuseTest, InitializeConnection_DsqlAuth_BuildsTheDsqlPlugins) {
     dbc_->conn_attr.insert_or_assign(KEY_AUTH_TYPE, "DSQL");
     ASSERT_EQ(SQL_SUCCESS, ConnectTo(DSQL_HOST));
-    EXPECT_NE(nullptr, dynamic_cast<DsqlAuthPlugin*>(dbc_->plugin_head));
+    ASSERT_NE(nullptr, dbc_->service_container->GetPluginManager());
+    EXPECT_NE(nullptr, dynamic_cast<DsqlAuthPlugin*>(dbc_->service_container->GetPluginManager()->GetPluginChain().get()));
 
     int base_dbc_stand_in = 0;
     dbc_->wrapped_dbc = static_cast<SQLHDBC>(&base_dbc_stand_in);

@@ -32,6 +32,7 @@
 #include "../../driver/plugin/dsql/dsql_compatibility_plugin.h"
 #include "../../driver/util/connection_string_helper.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 
@@ -205,17 +206,17 @@ protected:
         stmt_.wrapped_stmt = SQL_NULL_HSTMT;
         dbc_.wrapped_dbc = SQL_NULL_HDBC;
         env_.wrapped_env = SQL_NULL_HENV;
-        dbc_.plugin_head = nullptr;
-        dbc_.plugin_service = nullptr;
+        dbc_.service_container->SetPluginManager(nullptr);
+        dbc_.service_container->SetPluginService(nullptr);
         env_.dbc_list.clear();
     }
 
     // The attributes, the plugin service and the chain (DefaultPlugin, and the compatibility plugin when it applies).
     void UseConnAttr(std::map<std::string, std::string> conn_attr) {
         dbc_.conn_attr = std::move(conn_attr);
-        dbc_.plugin_service = std::make_shared<PluginService>(base_driver_, &env_, dbc_.conn_attr, "");
+        dbc_.service_container->SetPluginService(std::make_shared<PluginService>(base_driver_, &env_, dbc_.conn_attr, ""));
         chain_ = DsqlCompatibilityPlugin::AddToChain(&dbc_, std::make_shared<DefaultPlugin>(&dbc_));
-        dbc_.plugin_head = chain_.get();
+        dbc_.service_container->SetPluginManager(std::make_shared<PluginManager>(chain_));
     }
 
     void UseServer(const std::string& server) {
@@ -225,7 +226,7 @@ protected:
     // The chain's connect, as RDS_SQLDriverConnect runs it.
     SQLRETURN ConnectChain() {
         env_.wrapped_env = static_cast<SQLHENV>(&base_env_stand_in_);
-        return dbc_.plugin_head->Connect(&dbc_, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+        return dbc_.service_container->GetPluginManager()->Connect(&dbc_, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
     }
 
     // The handles and the status a connect leaves, so the wrapper treats the connection and the statement as open.
@@ -364,7 +365,7 @@ TEST_F(DsqlCompatibilityPluginTest, Connect_RetryInTheSameConnect_KeepsThe01S02)
     UseConnAttr({{KEY_SERVER, DSQL_HOST}, {KEY_AUTH_TYPE, VALUE_AUTH_SECRETS}, {"SSLMODE", "disable"}});
     dbc_.attr_map.insert_or_assign(SQL_ATTR_TXN_ISOLATION, std::make_pair(AsPointer(SQL_TXN_READ_COMMITTED), 0));
     chain_ = std::make_shared<RetryingPlugin>(&dbc_, chain_);
-    dbc_.plugin_head = chain_.get();
+    dbc_.service_container->SetPluginManager(std::make_shared<PluginManager>(chain_));
     g_connect_result = SQL_ERROR;
     EXPECT_EQ(SQL_SUCCESS_WITH_INFO, ConnectChain());
     ASSERT_NE(nullptr, dbc_.err);
