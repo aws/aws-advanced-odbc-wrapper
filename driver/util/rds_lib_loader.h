@@ -75,6 +75,21 @@ inline FuncHandle FindSymbol(ModuleHandle handle, const char* symbol_name)
     return dlsym(handle, symbol_name);
 #endif
 }
+
+#if defined(_WIN32) && defined(UNICODE)
+// "error <code>", then ": " and the system's text for it (UTF-16 from FormatMessageW, or null) in UTF-8, without its
+// line break.
+inline std::string LoadErrorMessage(DWORD code, const wchar_t* system_text)
+{
+    std::string text = system_text != nullptr
+        ? ConvertUTF16ToUTF8(reinterpret_cast<const uint16_t*>(system_text))
+        : "";
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+        text.pop_back();
+    }
+    return "error " + std::to_string(code) + (text.empty() ? "" : ": " + text);
+}
+#endif
 } // namespace RdsPlatform
 
 struct RdsLibResult {
