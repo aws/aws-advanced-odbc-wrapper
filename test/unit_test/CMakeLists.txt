@@ -70,6 +70,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/sliding_cache_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sql_query_analyzer_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sso_browser_login_util_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/transaction_tracking_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/error_handling_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/html_util_test.cpp
