@@ -13,12 +13,15 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
+#include <ng-log/logging.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,10 +41,17 @@ namespace {
 
     // What the fake base driver answers.
     SQLRETURN g_connect_result = SQL_SUCCESS;  // SQLDriverConnect
+    SQLRETURN g_alloc_stmt_result = SQL_SUCCESS;  // SQLAllocHandle(SQL_HANDLE_STMT)
+    SQLRETURN g_end_tran_result = SQL_SUCCESS;
+    SQLRETURN g_exec_result = SQL_SUCCESS;  // SQLExecDirect
+    // The SQLSTATE of the base driver's record 1 on any handle; empty for none.
+    std::string g_state;
 
-    // What it got: the last SQLDriverConnect's string, and the SQLSetConnectAttr calls, in order.
+    // What it got: the last SQLDriverConnect's string, the SQLEndTran, SQLSetConnectAttr and SQLExecDirect calls, in
+    // order, and how many statements it freed.
     std::string g_conn_str;
     std::vector<std::string> g_calls;
+    int g_freed = 0;
     int g_base_dbc_stand_in = 0;
     int g_base_stmt_stand_in = 0;
 
@@ -58,7 +68,19 @@ namespace {
         return "SQLSetConnectAttr(" + std::to_string(attribute) + ", " + std::to_string(value) + ")";
     }
 
+    std::string EndTranCall(SQLSMALLINT completion_type) {
+        return std::string("SQLEndTran(") + (completion_type == SQL_COMMIT ? "SQL_COMMIT" : "SQL_ROLLBACK") + ")";
+    }
+
+    std::string ExecDirectCall(const std::string& text) {
+        return "SQLExecDirect(" + text + ")";
+    }
+
     SQLRETURN FakeAllocHandle(SQLSMALLINT handle_type, SQLHANDLE /*input_handle*/, SQLHANDLE* output_handle) {
+        if (handle_type == SQL_HANDLE_STMT && !SQL_SUCCEEDED(g_alloc_stmt_result)) {
+            *output_handle = SQL_NULL_HANDLE;
+            return g_alloc_stmt_result;
+        }
         *output_handle = handle_type == SQL_HANDLE_DBC ? static_cast<SQLHANDLE>(&g_base_dbc_stand_in)
                                                        : static_cast<SQLHANDLE>(&g_base_stmt_stand_in);
         return SQL_SUCCESS;
@@ -76,6 +98,44 @@ namespace {
         return SQL_SUCCESS;
     }
 
+    SQLRETURN FakeEndTran(SQLSMALLINT /*handle_type*/, SQLHANDLE /*handle*/, SQLSMALLINT completion_type) {
+        g_calls.push_back(EndTranCall(completion_type));
+        return g_end_tran_result;
+    }
+
+    SQLRETURN FakeExecDirect(SQLHSTMT /*statement*/, SQLTCHAR* text, SQLINTEGER /*length*/) {
+        g_calls.push_back(ExecDirectCall(AsciiText(text)));
+        return g_exec_result;
+    }
+
+    SQLRETURN FakeGetDiagRec(SQLSMALLINT /*handle_type*/, SQLHANDLE /*handle*/, SQLSMALLINT record, SQLTCHAR* state,
+                             SQLINTEGER* native_error, SQLTCHAR* message, SQLSMALLINT buffer_length,
+                             SQLSMALLINT* text_length) {
+        if (record != 1 || g_state.empty()) {
+            return SQL_NO_DATA;
+        }
+        if (state != nullptr) {
+            for (size_t i = 0; i <= g_state.size(); ++i) {
+                state[i] = static_cast<SQLTCHAR>(i < g_state.size() ? g_state[i] : 0);
+            }
+        }
+        if (message != nullptr && buffer_length > 0) {
+            message[0] = 0;
+        }
+        if (native_error != nullptr) {
+            *native_error = 0;
+        }
+        if (text_length != nullptr) {
+            *text_length = 0;
+        }
+        return SQL_SUCCESS;
+    }
+
+    SQLRETURN FakeFreeHandle(SQLSMALLINT /*handle_type*/, SQLHANDLE /*handle*/) {
+        ++g_freed;
+        return SQL_SUCCESS;
+    }
+
     // Answers the calls above, records every lookup, and returns nullptr for anything else, so a forwarded call fails
     // without reaching a real driver.
     class FakeBaseDriver : public RdsLibLoader {
@@ -86,6 +146,10 @@ namespace {
                 {RdsFuncNames::AllocHandle, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeAllocHandle)},
                 {RdsFuncNames::DriverConnect, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeDriverConnect)},
                 {RdsFuncNames::SetConnectAttr, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetConnectAttr)},
+                {RdsFuncNames::EndTran, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeEndTran)},
+                {RdsFuncNames::ExecDirect, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeExecDirect)},
+                {RdsFuncNames::GetDiagRec, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeGetDiagRec)},
+                {RdsFuncNames::FreeHandle, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeFreeHandle)},
             };
             const auto it = functions.find(function_name);
             return it != functions.end() ? it->second : nullptr;
@@ -119,8 +183,13 @@ protected:
 
     void SetUp() override {
         g_connect_result = SQL_SUCCESS;
+        g_alloc_stmt_result = SQL_SUCCESS;
+        g_end_tran_result = SQL_SUCCESS;
+        g_exec_result = SQL_SUCCESS;
+        g_state.clear();
         g_conn_str.clear();
         g_calls.clear();
+        g_freed = 0;
         env_.driver_lib_loader = base_driver_;
         dbc_.env = &env_;
         stmt_.dbc = &dbc_;
@@ -133,6 +202,7 @@ protected:
         env_.wrapped_env = SQL_NULL_HENV;
         dbc_.plugin_head = nullptr;
         dbc_.plugin_service = nullptr;
+        env_.dbc_list.clear();
     }
 
     // The attributes, the plugin service and the chain (DefaultPlugin, and the compatibility plugin when it applies).
@@ -358,4 +428,188 @@ TEST_F(DsqlCompatibilityPluginTest, GetInfo_Dsql_ReportsOnlyRepeatableRead) {
     EXPECT_FALSE(base_driver_->Requested(RdsFuncNames::GetInfo));
     RDS_SQLGetInfo(&dbc_, SQL_TXN_CAPABLE, &value, static_cast<SQLSMALLINT>(sizeof(value)), nullptr);
     EXPECT_TRUE(base_driver_->Requested(RdsFuncNames::GetInfo));  // other info types reach psqlODBC
+}
+
+namespace {
+    // The 25S03 message of an SQLEndTran(SQL_COMMIT) after a failed statement.
+    const std::string ROLLED_BACK =
+        "The transaction was rolled back, not committed: a statement in it failed, and Aurora DSQL ends a transaction "
+        "at its first error (it has no savepoints). Roll back after an error, and run the whole transaction again.";
+
+    // Collects the WARNING lines while it exists.
+    class WarningSink : public nglog::LogSink {
+    public:
+        WarningSink() { nglog::AddLogSink(this); }
+        ~WarningSink() override { nglog::RemoveLogSink(this); }
+        WarningSink(const WarningSink&) = delete;
+        WarningSink& operator=(const WarningSink&) = delete;
+
+        void send(nglog::LogSeverity severity, const char* /*full_filename*/, const char* /*base_filename*/,
+                  int /*line*/, const nglog::LogMessageTime& /*time*/, const char* message,
+                  size_t message_len) override {
+            if (severity != nglog::NGLOG_WARNING) {
+                return;
+            }
+            const std::lock_guard<std::mutex> lock(mutex_);
+            lines_.emplace_back(message, message_len);
+        }
+
+        // How many lines contain the text.
+        std::ptrdiff_t Count(const std::string& text) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            return std::ranges::count_if(
+                lines_, [&text](const std::string& line) { return line.find(text) != std::string::npos; });
+        }
+
+    private:
+        std::mutex mutex_;
+        std::vector<std::string> lines_;
+    };
+}  // namespace
+
+// A transaction on Aurora DSQL in which a statement failed: Aurora DSQL has ended it, and every statement fails with
+// 25P02.
+class DsqlTransactionTest : public DsqlCompatibilityPluginTest {
+protected:
+    void SetUp() override {
+        DsqlCompatibilityPluginTest::SetUp();
+        UseServer(DSQL_HOST);
+        Connect();
+        dbc_.auto_commit = false;
+        dbc_.transaction_status = TRANSACTION_OPEN;
+    }
+
+    void Abort() {
+        dbc_.statement_failed_in_transaction = true;
+        g_exec_result = SQL_ERROR;
+        g_state = "25P02";
+    }
+};
+
+// Switching autocommit inside a transaction commits it, and psqlODBC drops that COMMIT's result, while Aurora DSQL
+// reports write conflicts at COMMIT: the wrapper commits through SQLEndTran first.
+TEST_F(DsqlTransactionTest, SetAutocommitOn_Dsql_CommitsFirst) {
+    // Setting the mode it is in commits nothing.
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT, AsPointer(SQL_AUTOCOMMIT_OFF), 0));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT, AsPointer(SQL_AUTOCOMMIT_ON), 0));
+    const std::vector<std::string> expected = {
+        SetConnectAttrCall(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+        EndTranCall(SQL_COMMIT),
+        SetConnectAttrCall(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_ON),
+    };
+    EXPECT_EQ(expected, g_calls);
+    EXPECT_TRUE(dbc_.auto_commit);
+}
+
+// A conflict, for example: the app gets the COMMIT's error, read from the base driver's record, and autocommit stays
+// off.
+TEST_F(DsqlTransactionTest, SetAutocommitOn_Dsql_CommitFails_ReturnsItsErrorAndStaysOff) {
+    dbc_.attr_map.insert_or_assign(SQL_ATTR_AUTOCOMMIT, std::make_pair(AsPointer(SQL_AUTOCOMMIT_OFF), 0));
+    const auto attr_map = dbc_.attr_map;
+    g_end_tran_result = SQL_ERROR;
+    g_state = "40001";
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT, AsPointer(SQL_AUTOCOMMIT_ON), 0));
+    EXPECT_EQ(std::vector<std::string>{EndTranCall(SQL_COMMIT)}, g_calls);
+    EXPECT_FALSE(dbc_.auto_commit);
+    EXPECT_EQ(attr_map, dbc_.attr_map);
+    SQLTCHAR state[MAX_SQL_STATE_LEN * 2] = {0};
+    SQLTCHAR message[MAX_MSG_LEN] = {0};
+    SQLINTEGER native_error = 0;
+    SQLSMALLINT length = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, &dbc_, 1, state, &native_error, message, MAX_MSG_LEN,
+                                             &length, false));
+    EXPECT_EQ("40001", AsciiText(state));
+}
+
+// The commit before the switch is the chain's: it rolls the ended transaction back and returns 25S03, and autocommit
+// stays off.
+TEST_F(DsqlTransactionTest, SetAutocommitOn_Dsql_AfterAFailedStatement_Returns25S03) {
+    Abort();
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT, AsPointer(SQL_AUTOCOMMIT_ON), 0));
+    ASSERT_NE(nullptr, dbc_.err);
+    EXPECT_EQ("25S03", dbc_.err->sqlstate);
+    const std::vector<std::string> expected = {ExecDirectCall("SELECT 1"), EndTranCall(SQL_ROLLBACK)};
+    EXPECT_EQ(expected, g_calls);
+    EXPECT_FALSE(dbc_.auto_commit);
+    EXPECT_FALSE(dbc_.statement_failed_in_transaction);
+}
+
+TEST_F(DsqlTransactionTest, Commit_AfterAFailedStatement_Aborted_RollsBackAndReturns25S03) {
+    Abort();
+    WarningSink sink;
+    EXPECT_EQ(SQL_ERROR, RDS_SQLEndTran(SQL_HANDLE_DBC, &dbc_, SQL_COMMIT));
+    ASSERT_NE(nullptr, dbc_.err);
+    EXPECT_EQ("25S03", dbc_.err->sqlstate);
+    EXPECT_EQ(ROLLED_BACK, dbc_.err->error_msg);
+    const std::vector<std::string> expected = {ExecDirectCall("SELECT 1"), EndTranCall(SQL_ROLLBACK)};
+    EXPECT_EQ(expected, g_calls);
+    EXPECT_EQ(1, g_freed);
+    EXPECT_FALSE(dbc_.statement_failed_in_transaction);
+    EXPECT_EQ(TRANSACTION_CLOSED, dbc_.transaction_status);
+    EXPECT_EQ(1, sink.Count("[DSQL] " + ROLLED_BACK + " (the check before the commit got 25P02)"));
+}
+
+// The transaction is still open: the commit goes ahead, after the check.
+TEST_F(DsqlTransactionTest, Commit_AfterAFailedStatement_StillOpen_Commits) {
+    dbc_.statement_failed_in_transaction = true;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLEndTran(SQL_HANDLE_DBC, &dbc_, SQL_COMMIT));
+    EXPECT_EQ(nullptr, dbc_.err);
+    const std::vector<std::string> expected = {ExecDirectCall("SELECT 1"), EndTranCall(SQL_COMMIT)};
+    EXPECT_EQ(expected, g_calls);
+    EXPECT_FALSE(dbc_.statement_failed_in_transaction);
+}
+
+// Only 25P02 shows that the transaction ended: a check that fails some other way lets the commit go ahead, as psqlODBC
+// would make it, with a warning that names the state.
+TEST_F(DsqlTransactionTest, Commit_ProbeFailsWithoutAbortedState_CommitsAndLogs) {
+    dbc_.statement_failed_in_transaction = true;
+    g_exec_result = SQL_ERROR;
+    g_state = "HY010";
+    WarningSink sink;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLEndTran(SQL_HANDLE_DBC, &dbc_, SQL_COMMIT));
+    EXPECT_EQ(nullptr, dbc_.err);
+    const std::vector<std::string> expected = {ExecDirectCall("SELECT 1"), EndTranCall(SQL_COMMIT)};
+    EXPECT_EQ(expected, g_calls);
+    EXPECT_EQ(1, sink.Count("got HY010, not 25P02"));
+}
+
+// A rollback ends the transaction either way, so it needs no check.
+TEST_F(DsqlTransactionTest, Rollback_AfterAFailedStatement_NoProbe) {
+    Abort();
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLEndTran(SQL_HANDLE_DBC, &dbc_, SQL_ROLLBACK));
+    EXPECT_EQ(std::vector<std::string>{EndTranCall(SQL_ROLLBACK)}, g_calls);
+}
+
+// Without a statement the check can't run: the commit goes ahead, with a warning.
+TEST_F(DsqlTransactionTest, Commit_ProbeCantBeAllocated_CommitsAndLogs) {
+    Abort();
+    g_alloc_stmt_result = SQL_ERROR;
+    WarningSink sink;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLEndTran(SQL_HANDLE_DBC, &dbc_, SQL_COMMIT));
+    EXPECT_EQ(nullptr, dbc_.err);
+    EXPECT_EQ(std::vector<std::string>{EndTranCall(SQL_COMMIT)}, g_calls);
+    EXPECT_EQ(0, g_freed);
+    EXPECT_EQ(1, sink.Count("couldn't allocate a statement: committing"));
+}
+
+TEST_F(DsqlTransactionTest, Commit_NoFailedStatement_NoProbe) {
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLEndTran(SQL_HANDLE_DBC, &dbc_, SQL_COMMIT));
+    EXPECT_EQ(std::vector<std::string>{EndTranCall(SQL_COMMIT)}, g_calls);
+}
+
+// SQLEndTran on the environment (from the Windows driver manager, or an app without one) goes through each
+// connection's chain, and the 25S03 it returns is the environment's record too.
+TEST_F(DsqlTransactionTest, EnvCommit_TheKept25S03_IsTheEnvironmentsRecord) {
+    env_.wrapped_env = static_cast<SQLHENV>(&base_env_stand_in_);
+    env_.dbc_list.push_back(&dbc_);
+    Abort();
+    EXPECT_EQ(SQL_ERROR, RDS_SQLEndTran(SQL_HANDLE_ENV, &env_, SQL_COMMIT));
+    SQLTCHAR state[MAX_SQL_STATE_LEN * 2] = {0};
+    SQLTCHAR message[MAX_MSG_LEN] = {0};
+    SQLINTEGER native_error = 0;
+    SQLSMALLINT length = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagRec(SQL_HANDLE_ENV, &env_, 1, state, &native_error, message, MAX_MSG_LEN,
+                                             &length, false));
+    EXPECT_EQ("25S03", AsciiText(state));
+    EXPECT_EQ(ROLLED_BACK, AsciiText(message));
 }
