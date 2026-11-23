@@ -55,7 +55,7 @@ public:
     // Sets SSLMODE by the policy, dropping its short form CA, and merges pqopt: root_cert as sslrootcert for
     // verify-full (none when it is ""), and the application name, each only when the user's pqopt doesn't set it.
     // With OTHER_AUTH a mode psqlODBC runs is left as set, pqopt included. Returns the 01S02 text for a mode it
-    // replaced with verify-full, or "". Public for tests.
+    // replaced with verify-full, or "".
     static std::string ApplyTlsDefaults(std::map<std::string, std::string>& conn_attr, TlsPolicy policy,
                                         std::string_view root_cert);
 
@@ -72,7 +72,7 @@ public:
     // The sslrootcert default for the base driver's libpq version: "system" for libpq 16 or later; before 16 that value
     // is a file name in the working directory, so the first system CA bundle that is_trusted_file accepts, or "" when
     // there is none (libpq then looks for ~/.postgresql/root.crt and fails closed). An unknown version (logged at INFO)
-    // counts as older than 16, except on Windows, where it gets "system". Public for tests.
+    // counts as older than 16, except on Windows, where it gets "system".
     static std::string DefaultRootCert(std::optional<int> libpq_version,
                                        const std::function<bool(const char*)>& is_trusted_file = IsRootOwnedFile);
 
