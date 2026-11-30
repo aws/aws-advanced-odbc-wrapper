@@ -42,7 +42,7 @@ protected:
         BaseFailoverIntegrationTest::TearDownTestSuite();
     }
 
-    // Connect through a proxy to the cluster endpoint. HOST_PATTERN points the driver at the real instance endpoints and the
+    // Multi-AZ only: connect through a proxy to the cluster endpoint. HOST_PATTERN points the driver at the real instance endpoints and the
     // real port, so failover connects to actual instances rather than the proxy.
     void SetUpToxiproxy() {
         try {
@@ -64,7 +64,6 @@ protected:
 
     void SetUp() override {
         BaseFailoverIntegrationTest::SetUp();
-        SetUpToxiproxy();
 
         Aws::Auth::AWSCredentials credentials =
             session_token.empty() ? Aws::Auth::AWSCredentials(access_key, secret_access_key)
@@ -95,17 +94,18 @@ protected:
         reader_id = GetFirstReaderId(cluster_instances);
         target_writer_id = GetRandomDbReaderId(readers);
 
-        // conn_str = ConnectionStringBuilder(test_dsn, writer_endpoint, test_port)
-        //     .withUID(test_uid)
-        //     .withPWD(test_pwd)
-        //     .withDatabase(test_db)
-        //     .withEnableClusterFailover(true)
-        //     .withDatabaseDialect(test_dialect)
-        //     .getString();
-
-        // if (test_dialect == "MULTI_AZ_MYSQL" || test_dialect == "MULTI_AZ_POSTGRESQL") {
-        //     conn_str = ConnectionStringBuilder(conn_str).withFailoverTimeout(1200000).getString();
-        // }
+        if (IsMultiAz()) {
+            // Multi-AZ failover is simulated through Toxiproxy.
+            SetUpToxiproxy();
+        } else {
+            conn_str = ConnectionStringBuilder(test_dsn, writer_endpoint, test_port)
+                .withUID(test_uid)
+                .withPWD(test_pwd)
+                .withDatabase(test_db)
+                .withEnableClusterFailover(true)
+                .withDatabaseDialect(test_dialect)
+                .getString();
+        }
     }
 
     void TearDown() override {
@@ -137,7 +137,7 @@ TEST_F(FailoverIntegrationTest, WriterFailToReader) {
     }
     EXPECT_TRUE(IsInstanceWriter(rds_client, cluster_id, current_connection_id));
 
-    toxiproxy.DisableConnectivity();
+    CrashInstance(toxiproxy, rds_client);
     AssertQueryFail(dbc, SERVER_ID_QUERY, ERROR_FAILOVER_SUCCEEDED);
 
     // Query new ID after failover
@@ -146,7 +146,7 @@ TEST_F(FailoverIntegrationTest, WriterFailToReader) {
     // Check if current connection is a reader
     EXPECT_FALSE(IsInstanceWriter(rds_client, cluster_id, current_connection_id));
 
-    toxiproxy.EnableConnectivity();
+    RestoreInstance(toxiproxy);
 
     // Clean up test
     EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));
@@ -173,7 +173,7 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_DisableAutocommit) {
     std::string transaction_insert_query = "INSERT INTO failover_transaction VALUES (1, 'test field string 1')";
     EXPECT_EQ(SQL_SUCCESS, ODBC_HELPER::ExecuteQuery(handle, transaction_insert_query));
 
-    toxiproxy.DisableConnectivity();
+    CrashInstance(toxiproxy, rds_client);
 
     // If there is an active transaction, roll it back and return an error 08007.
     AssertQueryFail(dbc, SERVER_ID_QUERY, ERROR_TRANSACTION_UNKNOWN);
@@ -187,7 +187,11 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_DisableAutocommit) {
         LogClusterTopology(rds_client, cluster_id, "WriterFailWithinTransaction_DisableAutocommit");
     }
     EXPECT_TRUE(IsInstanceWriter(rds_client, cluster_id, current_connection_id));
-    EXPECT_NE(current_connection_id, writer_id);
+
+    // Multi-AZ does not do a real failover, so the writer ID will not change. Skip this check for Multi-AZ.
+    if (IsMultiAz()) {
+        EXPECT_NE(current_connection_id, writer_id);
+    }
 
     // No rows should have been inserted to the table
     EXPECT_EQ(0, QueryCountTableRows(handle));
@@ -198,7 +202,7 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_DisableAutocommit) {
     // Clean up test
     EXPECT_TRUE(SQL_SUCCEEDED(ODBC_HELPER::ExecuteQuery(handle, DROP_TABLE_QUERY))); // May return SQL_SUCCESS_WITH_INFO if table does not exist
 
-    toxiproxy.EnableConnectivity();
+    RestoreInstance(toxiproxy);
 
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, handle));
     EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));
@@ -226,7 +230,7 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_setAutoCommitFalse) 
     std::string insert_query = "INSERT INTO failover_transaction VALUES (1, 'test field string 1')";
     EXPECT_EQ(SQL_SUCCESS, ODBC_HELPER::ExecuteQuery(handle, insert_query));
 
-    toxiproxy.DisableConnectivity();
+    CrashInstance(toxiproxy, rds_client);
 
     // If there is an active transaction, roll it back and return an error 08007.
     AssertQueryFail(dbc, SERVER_ID_QUERY, ERROR_TRANSACTION_UNKNOWN);
@@ -235,7 +239,10 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_setAutoCommitFalse) 
     std::string current_connection_id = QueryInstanceId(dbc);
 
     // Check if current connection is a new writer
-    EXPECT_NE(current_connection_id, writer_id);
+    // Multi-AZ does not do a real failover, so the writer ID will not change. Skip this check for Multi-AZ.
+    if (!IsMultiAz()) {
+        EXPECT_NE(current_connection_id, writer_id);
+    }
     if (!IsInstanceWriter(rds_client, cluster_id, current_connection_id)) {
         std::cout << "[WriterFailWithinTransaction_setAutoCommitFalse] IsInstanceWriter check failed."
                   << " initial_writer: " << writer_id
@@ -256,7 +263,7 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_setAutoCommitFalse) 
     // Clean up test
     EXPECT_TRUE(SQL_SUCCEEDED(ODBC_HELPER::ExecuteQuery(handle, DROP_TABLE_QUERY))); // May return SQL_SUCCESS_WITH_INFO if table does not exist
 
-    toxiproxy.EnableConnectivity();
+    RestoreInstance(toxiproxy);
 
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, handle));
     EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));

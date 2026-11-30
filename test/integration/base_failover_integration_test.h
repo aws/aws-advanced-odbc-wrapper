@@ -50,6 +50,7 @@
 #include "../common/odbc_helper.h"
 #include "../common/string_helper.h"
 #include "../common/test_utils.h"
+#include "../common/toxiproxy_helper.h"
 
 #include "../../driver/util/windows_headers.h"
 
@@ -61,6 +62,7 @@ static Aws::SDKOptions options;
 
 constexpr auto MAX_CONN_LENGTH = 4096;
 constexpr auto MAX_SQLSTATE_LENGTH = 6;
+constexpr auto MULTI_AZ_OUTAGE_MS = 60000;
 
 class BaseFailoverIntegrationTest : public BaseConnectionTest {
 protected:
@@ -469,6 +471,28 @@ protected:
             rds_req.WithTargetDBInstanceIdentifier(target_instance_id);
         }
         auto outcome = client.FailoverDBCluster(rds_req);
+    }
+
+    static bool IsMultiAz() {
+        return test_dialect == "MULTI_AZ_MYSQL" || test_dialect == "MULTI_AZ_POSTGRESQL";
+    }
+
+    // Takes the writer down.
+    // Multi-AZ writers take 10-20 minutes to recover after a real failover, which breaks later tests, so the failure is
+    // simulated with Toxiproxy. Aurora recovers quickly, so an actual cluster failover is used there.
+    void CrashInstance(const ToxiproxyHelper& toxiproxy, const Aws::RDS::RDSClient& client) {
+        if (IsMultiAz()) {
+            toxiproxy.DisableConnectivity(MULTI_AZ_OUTAGE_MS);
+        } else {
+            FailoverClusterWaitDesiredWriter(client, cluster_id, writer_id, target_writer_id);
+        }
+    }
+
+    // Restores the writer after a simulated outage.
+    static void RestoreInstance(const ToxiproxyHelper& toxiproxy) {
+        if (IsMultiAz()) {
+            toxiproxy.EnableConnectivity();
+        }
     }
 
     static Aws::String GetRandomDbReaderId(std::vector<std::string> readers) {

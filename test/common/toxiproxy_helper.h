@@ -16,92 +16,40 @@
 #define TOXIPROXY_HELPER_H_
 
 #include <memory>
-#include <stdexcept>
 #include <string>
 
-#include <nlohmann/json.hpp>
 #include <toxiproxy/toxiproxy_client.h>
 #include <toxiproxy/toxiproxy_http_client.h>
 
-#include "test_utils.h"
-
 class ToxiproxyHelper {
 public:
-    int ListenPort() const {
-        return listen_port_;
-    }
+    // Reads TOXIPROXY_HOST, TOXIPROXY_PORT and TOXIPROXY_LISTEN_PORT from the environment.
+    ToxiproxyHelper();
+
+    int ListenPort() const;
 
     // Replaces any proxy left behind by a previous run, then creates one that forwards to the upstream.
     // Throws std::exception if the Toxiproxy server is unreachable or rejects the request.
-    void CreateProxy(const std::string& upstream_host, const int upstream_port) {
-        http_client_ = std::make_unique<TOXIPROXY::TOXIPROXY_HTTP_CLIENT>("http", host_, port_);
-        http_client_->delete_path(ProxyPath());
+    void CreateProxy(const std::string& upstream_host, int upstream_port);
 
-        // The client returns an empty string value instead of throwing when the server cannot be reached.
-        // Posting to /proxies instead of using client->create_proxy() due to bug in library which is using /proxies/ instead.
-        const auto created = http_client_->post("/proxies", nlohmann::json{
-            {"name", PROXY_NAME},
-            {"listen", "127.0.0.1:" + std::to_string(listen_port_)},
-            {"upstream", upstream_host + ":" + std::to_string(upstream_port)}});
-        if (!created.is_object() || created.contains("error")) {
-            throw std::runtime_error("Toxiproxy create proxy failed: " + created.dump());
-        }
-        proxy_created_ = true;
+    // Disables connectivity by setting a timeout to simulate a network outage.
+    void DisableConnectivity(int duration_ms) const;
 
-        // Looking up an existing proxy is a plain GET, which the library handles correctly.
-        api_client_ = std::make_unique<TOXIPROXY::TOXIPROXY_CLIENT>(host_, port_);
-        proxy_ = api_client_->get_proxy(PROXY_NAME);
-    }
-
-    // Disables connectivity by adding a toxic that resets the connection.
-    void DisableConnectivity() const {
-        const auto toxics = proxy_->get_toxics();
-        if (toxics) {
-            toxics->reset_peer(DOWNSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::DOWNSTREAM, 0);
-            toxics->reset_peer(UPSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::UPSTREAM, 0);
-        }
-    }
-
-    void EnableConnectivity() const {
-        const auto toxics = proxy_->get_toxics();
-
-        if (toxics) {
-            TOXIPROXY::TOXIC* downstream = toxics->get(DOWNSTREAM_TOXIC);
-            TOXIPROXY::TOXIC* upstream = toxics->get(UPSTREAM_TOXIC);
-
-            if (downstream) {
-                downstream->remove();
-            }
-            if (upstream) {
-                upstream->remove();
-            }
-        }
-    }
+    void EnableConnectivity() const;
 
     // Deleting the proxy also removes its toxics.
-    void DeleteProxy() noexcept {
-        try {
-            if (http_client_ && proxy_created_) {
-                http_client_->delete_path(ProxyPath());
-                proxy_created_ = false;
-            }
-        } catch (const std::exception& e) {
-            std::cout << "[Toxiproxy] Cleanup failed: " << e.what() << std::endl;
-        }
-    }
+    void DeleteProxy() noexcept;
 
 private:
-    static constexpr const char* PROXY_NAME = "writer";
+    static constexpr const char* PROXY_NAME = "proxy";
     static constexpr const char* UPSTREAM_TOXIC = "UPSTREAM";
     static constexpr const char* DOWNSTREAM_TOXIC = "DOWNSTREAM";
 
-    static std::string ProxyPath() {
-        return std::string("/proxies/") + PROXY_NAME;
-    }
+    static std::string ProxyPath();
 
-    std::string host_ = TEST_UTILS::GetEnvVar("TOXIPROXY_HOST", "localhost");
-    int port_ = TEST_UTILS::StrToInt(TEST_UTILS::GetEnvVar("TOXIPROXY_PORT", "8474"));
-    int listen_port_ = TEST_UTILS::StrToInt(TEST_UTILS::GetEnvVar("TOXIPROXY_LISTEN_PORT", "15432"));
+    std::string host_ = "localhost";
+    int port_ = 8474;
+    int listen_port_ = 18474;
 
     std::unique_ptr<TOXIPROXY::TOXIPROXY_HTTP_CLIENT> http_client_;  // Raw HTTP client, creates and deletes the proxy.
     std::unique_ptr<TOXIPROXY::TOXIPROXY_CLIENT> api_client_;        // Library client, looks up the proxy and its toxics.

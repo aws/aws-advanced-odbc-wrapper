@@ -46,6 +46,8 @@ if(BUILD_FAILOVER)
     list(APPEND TEST_SUITE
         ${CMAKE_CURRENT_SOURCE_DIR}/iam_authentication_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/secrets_manager_integration_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../common/toxiproxy_helper.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../common/toxiproxy_helper.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/base_failover_integration_test.h
         ${CMAKE_CURRENT_SOURCE_DIR}/aurora_initial_connection_strategy_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_integration_test.cpp
