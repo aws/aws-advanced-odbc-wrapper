@@ -2928,8 +2928,9 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
                     ? ret : static_cast<SQLRETURN>(SQL_SUCCESS_WITH_INFO);
             }
         }
-        // Before anything below can return, as even a failed connect sets up the base driver. On every connect,
-        // so a failed pin is retried
+        // Keep one ENV of the base driver open for the rest of the process, see PinBaseDriver()
+        // Done on every connect, so a failed pin is retried on the next one. Done before anything connects to the
+        // base driver: the plugins below may start monitors that connect, and the caller connects after this returns
         CoreService::Instance().PinBaseDriver(env->driver_lib_loader);
     }
 
