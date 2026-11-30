@@ -189,7 +189,7 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_DisableAutocommit) {
     EXPECT_TRUE(IsInstanceWriter(rds_client, cluster_id, current_connection_id));
 
     // Multi-AZ does not do a real failover, so the writer ID will not change. Skip this check for Multi-AZ.
-    if (IsMultiAz()) {
+    if (!IsMultiAz()) {
         EXPECT_NE(current_connection_id, writer_id);
     }
 
