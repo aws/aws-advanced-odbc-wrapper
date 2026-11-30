@@ -302,6 +302,27 @@ jobs:
         if: ${{steps.cache-aws-sdk.outputs.cache-hit != 'true'}}
         run: |
           ./scripts/compile_aws_sdk_win.ps1 ${{env.BUILD_CONFIG}}
+      - name: Install toxiproxy
+        if: matrix.multi_az_cluster == true
+        shell: pwsh
+        run: |
+          $version = "2.13.0"
+          Invoke-WebRequest -Uri "https://github.com/Shopify/toxiproxy/releases/download/v$version/toxiproxy-server-windows-amd64.exe" -OutFile toxiproxy-server.exe
+      - name: Run toxiproxy server
+        if: matrix.multi_az_cluster == true
+        shell: pwsh
+        run: |
+          Start-Process -FilePath .\toxiproxy-server.exe -WindowStyle Hidden
+          for ($i = 0; $i -lt 10; $i++) {
+            try {
+              Invoke-WebRequest -Uri http://localhost:8474/version -UseBasicParsing | Out-Null
+              exit 0
+            } catch {
+              Start-Sleep -Seconds 1
+            }
+          }
+          Write-Error "toxiproxy server did not start"
+          exit 1
       - name: Setup Dotnet for WiX
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
       - name: Install WiX
@@ -678,6 +699,11 @@ jobs:
         shell: pwsh
         run: |
           echo "TEMP=$env:TEMP" >> $env:GITHUB_OUTPUT
+      - name: Close toxiproxy server
+        if: always() && matrix.multi_az_cluster == true
+        shell: pwsh
+        run: |
+          Stop-Process -Name toxiproxy-server -ErrorAction SilentlyContinue
       - name: Archive log results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -749,6 +775,7 @@ jobs:
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           ./scripts/compile_aws_sdk_unix.sh ${{env.BUILD_CONFIG}}
       - name: Install toxiproxy
+        if: matrix.env.multi_az_cluster == true
         shell: bash
         run: |
           TOXIPROXY_VERSION=2.13.0
@@ -756,6 +783,7 @@ jobs:
           curl --fail -L -o toxiproxy-server "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-darwin-${ARCH}"
           chmod +x toxiproxy-server
       - name: Run toxiproxy server
+        if: matrix.env.multi_az_cluster == true
         shell: bash
         run: |
           ./toxiproxy-server &
@@ -1042,7 +1070,7 @@ jobs:
             --secrets-arn "${{ env.AURORA_CLUSTER_SECRETS_ARN }}" \
             $EXTRA_ARGS
       - name: Close toxiproxy server
-        if: always()
+        if: always() && matrix.env.multi_az_cluster == true
         shell: bash
         run: |
           pkill toxiproxy-server
@@ -1100,6 +1128,18 @@ jobs:
         if: ${{steps.cache-aws-sdk.outputs.cache-hit != 'true'}}
         run: |
           ./scripts/compile_aws_sdk_unix.sh ${{env.BUILD_CONFIG}}
+      - name: Install toxiproxy
+        if: matrix.multi_az_cluster == true
+        shell: bash
+        run: |
+          TOXIPROXY_VERSION=2.13.0
+          curl --fail -L -o toxiproxy-server "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-linux-amd64"
+          chmod +x toxiproxy-server
+      - name: Run toxiproxy server
+        if: matrix.multi_az_cluster == true
+        shell: bash
+        run: |
+          ./toxiproxy-server &
       - name: Build aws-advanced-odbc-wrapper
         run: |
           cmake -S . -B build -DBUILD_UNICODE=ON -DBUILD_ANSI=ON -DBUILD_UNIT_TEST=OFF -DCMAKE_BUILD_TYPE=${{env.BUILD_CONFIG}}
@@ -1367,6 +1407,11 @@ jobs:
             --region "${{ secrets.AWS_DEFAULT_REGION }}" \
             --secrets-arn "${{ env.AURORA_CLUSTER_SECRETS_ARN }}" \
             $EXTRA_ARGS
+      - name: Close toxiproxy server
+        if: always() && matrix.multi_az_cluster == true
+        shell: bash
+        run: |
+          pkill toxiproxy-server || true
       - name: Archive log results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
