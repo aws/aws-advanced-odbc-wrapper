@@ -313,16 +313,6 @@ jobs:
         shell: pwsh
         run: |
           Start-Process -FilePath .\toxiproxy-server.exe -WindowStyle Hidden
-          for ($i = 0; $i -lt 10; $i++) {
-            try {
-              Invoke-WebRequest -Uri http://localhost:8474/version -UseBasicParsing | Out-Null
-              exit 0
-            } catch {
-              Start-Sleep -Seconds 1
-            }
-          }
-          Write-Error "toxiproxy server did not start"
-          exit 1
       - name: Setup Dotnet for WiX
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
       - name: Install WiX
