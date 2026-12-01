@@ -42,8 +42,7 @@ protected:
         BaseFailoverIntegrationTest::TearDownTestSuite();
     }
 
-    // Multi-AZ only: connect through a proxy to the cluster endpoint. HOST_PATTERN points the driver at the real instance endpoints and the
-    // real port, so failover connects to actual instances rather than the proxy.
+    // Multi-AZ only: connect through a proxy to the cluster endpoint.
     void SetUpToxiproxy() {
         try {
             toxiproxy.CreateProxy(test_server, test_port);
