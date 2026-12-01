@@ -16,6 +16,7 @@
 
 #include <aws/sts/model/AssumeRoleWithSAMLRequest.h>
 
+#include "../../error.h"
 #include "../../util/aws_sdk_helper.h"
 #include "../../util/connection_string_keys.h"
 #include "../../util/logger_wrapper.h"
@@ -167,6 +168,10 @@ void SamlUtil::ParseIdpConfig(const std::map<std::string, std::string> &connecti
     if (!err_keys.empty()) {
         std::string err_msg = "Missing required parameter for federated authentication:";
         err_msg += err_keys;
+        // A missing IdP user or password is a credential error, 28000 like an empty UID in BaseTokenAuthPlugin
+        if (!browser_mode_ && (idp_username_.empty() || idp_password_.empty())) {
+            throw ConnectionSetupError(err_msg, ERR_INVALID_AUTHORIZATION_SPECIFICATION);
+        }
         throw std::runtime_error(err_msg);
     }
 }

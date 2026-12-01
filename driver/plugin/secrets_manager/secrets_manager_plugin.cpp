@@ -26,6 +26,12 @@
 #include "../../util/connection_string_keys.h"
 #include "../../util/map_utils.h"
 
+namespace {
+    // 28000, not 08001, as in BaseTokenAuthPlugin: without the secret's user and password there is nothing to log in
+    // with, and the initial connection strategy would retry an 08 error until its timeout.
+    constexpr SQL_STATE_CODE CREDENTIAL_ERROR = ERR_INVALID_AUTHORIZATION_SPECIFICATION;
+}  // namespace
+
 SecretsManagerPlugin::SecretsManagerPlugin(DBC *dbc) : SecretsManagerPlugin(dbc, nullptr) {}
 
 SecretsManagerPlugin::SecretsManagerPlugin(DBC *dbc, std::shared_ptr<BasePlugin> next_plugin) : SecretsManagerPlugin(dbc, next_plugin, nullptr) {}
@@ -155,7 +161,7 @@ SQLRETURN SecretsManagerPlugin::Connect(
             const std::string fail_msg = "Secrets Manager did not return any database credentials, please verify the values set via SECRET_USERNAME_PROPERTY and SECRET_PASSWORD_PROPERTY and ensure they match the values in the Secret value.";
             LOG(ERROR) << fail_msg;
             ClearError(dbc);
-            dbc->err = std::make_unique<ErrInfo>(fail_msg, ERR_CLIENT_UNABLE_TO_ESTABLISH_CONNECTION);
+            dbc->err = std::make_unique<ErrInfo>(fail_msg, CREDENTIAL_ERROR);
             return SQL_ERROR;
         }
         {
@@ -170,7 +176,7 @@ SQLRETURN SecretsManagerPlugin::Connect(
     LOG(ERROR) << "Failed to get secrets from Secrets Manager.";
     ClearError(dbc);
     const std::string fail_msg = "Failed to obtain secrets with error: [" + request_outcome.GetError().GetMessage() + "]";
-    dbc->err = std::make_unique<ErrInfo>(fail_msg, ERR_CLIENT_UNABLE_TO_ESTABLISH_CONNECTION);
+    dbc->err = std::make_unique<ErrInfo>(fail_msg, CREDENTIAL_ERROR);
     return SQL_ERROR;
 }
 

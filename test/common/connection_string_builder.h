@@ -178,6 +178,11 @@ public:
         return *this;
     }
 
+    ConnectionStringBuilder& withSecretRegion(const std::string& secret_region) {
+        conn_str_ += "SECRET_REGION=" + secret_region + ";";
+        return *this;
+    }
+
     ConnectionStringBuilder& withLimitlessEnabled(const bool& limitless_enabled) {
         conn_str_ += "ENABLE_LIMITLESS=" + std::to_string(limitless_enabled ? 1 : 0) + ";";
         return *this;
