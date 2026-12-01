@@ -14,10 +14,10 @@
 
 #include "toxiproxy_helper.h"
 
+#include <nlohmann/json.hpp>
+
 #include <iostream>
 #include <stdexcept>
-
-#include <nlohmann/json.hpp>
 
 #include "test_utils.h"
 
@@ -48,6 +48,7 @@ void ToxiproxyHelper::CreateProxy(const std::string& upstream_host, const int up
 
 void ToxiproxyHelper::DisableConnectivity(const int duration_ms) const {
     const auto toxics = proxy_->get_toxics();
+
     if (toxics) {
         toxics->timeout(DOWNSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::DOWNSTREAM, duration_ms);
         toxics->timeout(UPSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::UPSTREAM, duration_ms);

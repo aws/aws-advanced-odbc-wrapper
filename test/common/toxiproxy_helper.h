@@ -23,9 +23,9 @@
 
 class ToxiproxyHelper {
 public:
-    // Reads TOXIPROXY_HOST, TOXIPROXY_PORT and TOXIPROXY_LISTEN_PORT from the environment.
     ToxiproxyHelper();
 
+    // Returns the port on which the proxy listens for connections from the driver.
     int ListenPort() const;
 
     // Replaces any proxy left behind by a previous run, then creates one that forwards to the upstream.
@@ -47,13 +47,17 @@ private:
 
     static std::string ProxyPath();
 
+    // Toxiproxy server host and port, and the port on which the proxy listens for connections from the driver.
     std::string host_ = "localhost";
     int port_ = 8474;
     int listen_port_ = 18474;
 
-    std::unique_ptr<TOXIPROXY::TOXIPROXY_HTTP_CLIENT> http_client_;  // Raw HTTP client, creates and deletes the proxy.
-    std::unique_ptr<TOXIPROXY::TOXIPROXY_CLIENT> api_client_;        // Library client, looks up the proxy and its toxics.
-    TOXIPROXY::PROXY* proxy_ = nullptr;                              // Owned by api_client_, do not delete.
+    // Raw HTTP client, creates and deletes the proxy.
+    std::unique_ptr<TOXIPROXY::TOXIPROXY_HTTP_CLIENT> http_client_;
+    // Library client, looks up the proxy and its toxics.
+    std::unique_ptr<TOXIPROXY::TOXIPROXY_CLIENT> api_client_;
+    // The proxy object, used to create and delete toxics.
+    TOXIPROXY::PROXY* proxy_ = nullptr;
     bool proxy_created_ = false;
 };
 

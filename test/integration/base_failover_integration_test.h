@@ -477,9 +477,7 @@ protected:
         return test_dialect == "MULTI_AZ_MYSQL" || test_dialect == "MULTI_AZ_POSTGRESQL";
     }
 
-    // Takes the writer down.
-    // Multi-AZ writers take 10-20 minutes to recover after a real failover, which breaks later tests, so the failure is
-    // simulated with Toxiproxy. Aurora recovers quickly, so an actual cluster failover is used there.
+    // Multi-AZ failovers are simulated by disabling connectivity to the instance for a period of time.
     void CrashInstance(const ToxiproxyHelper& toxiproxy, const Aws::RDS::RDSClient& client) {
         if (IsMultiAz()) {
             toxiproxy.DisableConnectivity(MULTI_AZ_OUTAGE_MS);
@@ -488,7 +486,7 @@ protected:
         }
     }
 
-    // Restores the writer after a simulated outage.
+    // Restores the instance after a simulated outage.
     static void RestoreInstance(const ToxiproxyHelper& toxiproxy) {
         if (IsMultiAz()) {
             toxiproxy.EnableConnectivity();
