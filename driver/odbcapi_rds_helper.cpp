@@ -656,6 +656,12 @@ SQLRETURN RDS_GetConnectAttr(
     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
     ClearError(dbc);
 
+    if (dbc->plugin_head) {
+        if (const auto answer = dbc->plugin_head->TryGetConnectAttr(dbc, Attribute, ValuePtr, BufferLength, StringLengthPtr)) {
+            return *answer;
+        }
+    }
+
     SQLRETURN ret = SQL_ERROR;
 
     // If already connected, query value from underlying DBC

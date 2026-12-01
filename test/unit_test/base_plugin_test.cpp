@@ -57,6 +57,12 @@ public:
         return SQL_SUCCESS_WITH_INFO;
     }
 
+    std::optional<SQLRETURN> TryGetConnectAttr(SQLHDBC, SQLINTEGER Attribute, SQLPOINTER, SQLINTEGER,
+                                               SQLINTEGER*) override {
+        hook_args.push_back(Attribute);
+        return SQL_SUCCESS_WITH_INFO;
+    }
+
     std::optional<SQLRETURN> TryGetInfo(SQLHDBC, SQLUSMALLINT InfoType, SQLPOINTER, SQLSMALLINT,
                                         SQLSMALLINT*) override {
         hook_args.push_back(InfoType);
@@ -284,14 +290,16 @@ TEST_F(BasePluginTest, TryHooks_ForwardToTheNextPlugin_AndAnswerNothingAtTheEnd)
         const std::optional<SQLRETURN> expected =
             at_the_end ? std::nullopt : std::optional<SQLRETURN>(SQL_SUCCESS_WITH_INFO);
         SQLUINTEGER value = 0;
+        SQLINTEGER length = 0;
         SQLSMALLINT info_length = 0;
         EXPECT_EQ(expected, plugin.TrySetConnectAttr(dbc_, SQL_ATTR_AUTOCOMMIT, nullptr, 0));
+        EXPECT_EQ(expected, plugin.TryGetConnectAttr(dbc_, SQL_ATTR_TXN_ISOLATION, &value, 0, &length));
         EXPECT_EQ(expected, plugin.TryGetInfo(dbc_, SQL_TXN_ISOLATION_OPTION, &value, 0, &info_length));
         EXPECT_EQ(expected, plugin.TrySetStmtAttr(stmt_, SQL_ATTR_QUERY_TIMEOUT, nullptr, 0));
         EXPECT_EQ(expected, plugin.TryEndTran(dbc_, SQL_ROLLBACK));
     }
     const std::vector<SQLINTEGER> expected_args = {
-        SQL_ATTR_AUTOCOMMIT, SQL_TXN_ISOLATION_OPTION, SQL_ATTR_QUERY_TIMEOUT, SQL_ROLLBACK};
+        SQL_ATTR_AUTOCOMMIT, SQL_ATTR_TXN_ISOLATION, SQL_TXN_ISOLATION_OPTION, SQL_ATTR_QUERY_TIMEOUT, SQL_ROLLBACK};
     EXPECT_EQ(expected_args, next->hook_args);
     EXPECT_EQ(nullptr, dbc_->err);
     EXPECT_EQ(nullptr, stmt_->err);
