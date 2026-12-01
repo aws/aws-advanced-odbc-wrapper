@@ -198,7 +198,7 @@ The wrapper picks the Aurora DSQL dialect when `RDS_AUTH_TYPE=DSQL` or the host 
 
 The plugin signs a new token for each new connection; it doesn't cache tokens. An open connection stays open after its token expires.
 
-Aurora DSQL closes every connection after 60 minutes ([Cluster quotas and database limits](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/CHAP_quotas.html)), and the wrapper doesn't reopen it. Set your connection pool's maximum connection lifetime under 55 minutes, so the pool replaces connections before Aurora DSQL closes them.
+Aurora DSQL closes every connection after 60 minutes ([Cluster quotas and database limits](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/CHAP_quotas.html)), and the wrapper doesn't reopen it. Set your connection pool's maximum connection lifetime under 55 minutes, so the pool replaces connections before Aurora DSQL closes them. Windows and unixODBC driver-manager pools have no such setting: their `CPTimeout` closes only connections that stay unused. For them, set `MAX_CONNECTION_LIFETIME=3300` (it is off unless set): the wrapper then reports a connection dead at that age, and the driver manager replaces it. See [60-Minute Connection Limit](../SupportForAuroraDSQL.md#60-minute-connection-limit), also for the applications that shouldn't set the option.
 
 ### AWS PrivateLink Without Private DNS
 
