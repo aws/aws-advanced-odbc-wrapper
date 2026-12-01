@@ -86,6 +86,20 @@ std::optional<SQLRETURN> BasePlugin::TrySetConnectAttr(
 }
 
 // codechecker_suppress [misc-no-recursion]
+std::optional<SQLRETURN> BasePlugin::TryGetConnectAttr(
+    SQLHDBC        ConnectionHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     BufferLength,
+    SQLINTEGER *   StringLengthPtr)
+{
+    if (!next_plugin_ || next_plugin_.get() == this) {
+        return std::nullopt;
+    }
+    return next_plugin_->TryGetConnectAttr(ConnectionHandle, Attribute, ValuePtr, BufferLength, StringLengthPtr);
+}
+
+// codechecker_suppress [misc-no-recursion]
 std::optional<SQLRETURN> BasePlugin::TryGetInfo(
     SQLHDBC        ConnectionHandle,
     SQLUSMALLINT   InfoType,
