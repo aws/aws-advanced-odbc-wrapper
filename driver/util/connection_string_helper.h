@@ -113,6 +113,7 @@ static std::unordered_set<std::string> const AWS_ODBC_KEY_SET = {
     KEY_OCC_BASE_DELAY_MS,
     KEY_OCC_MAX_DELAY_MS,
     KEY_OCC_JITTER_FACTOR,
+    KEY_MAX_CONNECTION_LIFETIME,
 };
 
 static std::unordered_map<std::string, std::string> const ALIAS_TO_REAL_MAP = {

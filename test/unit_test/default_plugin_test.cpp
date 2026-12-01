@@ -43,6 +43,8 @@ namespace {
     const std::string BASE_DRIVER_OPTIONS = "Options=" + std::string(300, 'x') + ";" + BASE_DRIVER_OPTION;
     constexpr SQLTCHAR FILL = 'Z';
     int fake_handle = 0;
+    // The base driver's input string of the last SQLDriverConnect.
+    std::string g_base_conn_str;
 
     SQLRETURN FakeAllocHandle(SQLSMALLINT /*handle_type*/, SQLHANDLE /*input_handle*/, SQLHANDLE* output_handle) {
         *output_handle = static_cast<SQLHANDLE>(&fake_handle);
@@ -57,6 +59,7 @@ namespace {
         for (const SQLTCHAR* c = in; *c != 0; ++c) {
             text.push_back(static_cast<char>(*c));
         }
+        g_base_conn_str = text;
         text += ";" + BASE_DRIVER_OPTIONS;
         bool truncated = false;
         if (out != nullptr && buffer_length > 0) {
@@ -77,6 +80,14 @@ namespace {
     SQLRETURN FakeSetConnectAttr(SQLHDBC /*connection_handle*/, SQLINTEGER /*attribute*/, SQLPOINTER /*value*/,
                                  SQLINTEGER /*string_length*/) {
         g_base_calls.emplace_back(RdsFuncNames::SetConnectAttr);
+        return SQL_SUCCESS;
+    }
+
+    // psqlODBC's answer on an open connection: alive.
+    SQLRETURN FakeGetConnectAttr(SQLHDBC /*connection_handle*/, SQLINTEGER /*attribute*/, SQLPOINTER value,
+                                 SQLINTEGER /*buffer_length*/, SQLINTEGER* /*string_length*/) {
+        g_base_calls.emplace_back(RdsFuncNames::GetConnectAttr);
+        *static_cast<SQLUINTEGER*>(value) = static_cast<SQLUINTEGER>(SQL_CD_FALSE);
         return SQL_SUCCESS;
     }
 
@@ -111,6 +122,9 @@ namespace {
             }
             if (function_name == RdsFuncNames::SetConnectAttr) {
                 return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetConnectAttr);
+            }
+            if (function_name == RdsFuncNames::GetConnectAttr) {
+                return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeGetConnectAttr);
             }
             if (function_name == RdsFuncNames::GetInfo) {
                 return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeGetInfo);
@@ -253,6 +267,23 @@ TEST_F(DefaultPluginTest, PluginHooks_OtherDatabase_ReachTheBaseDriver) {
         RdsFuncNames::SetConnectAttr, RdsFuncNames::GetInfo, RdsFuncNames::SetStmtAttr, RdsFuncNames::EndTran,
         RdsFuncNames::EndTran, RdsFuncNames::EndTran};
     EXPECT_EQ(expected, g_base_calls);
+}
+
+// Another database with the connection lifetime off connects as before: the option stays in the wrapper, and
+// SQL_ATTR_CONNECTION_DEAD still asks the base driver.
+TEST_F(DefaultPluginTest, ConnectionDead_OtherDatabaseLifetimeOff_ReachesTheBaseDriver) {
+    std::vector<SQLTCHAR> in = AppString(CONN_STR + ";MAX_CONNECTION_LIFETIME=0");
+    DBC& dbc = NewHandle();
+    ASSERT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, in.data(), SQL_NTS, nullptr, 0, nullptr,
+                                                SQL_DRIVER_NOPROMPT));
+    EXPECT_NE(std::string::npos, g_base_conn_str.find("SERVER=db.example.com")) << g_base_conn_str;
+    EXPECT_EQ(std::string::npos, g_base_conn_str.find("MAX_CONNECTION_LIFETIME")) << g_base_conn_str;
+    g_base_calls.clear();
+
+    SQLUINTEGER dead = SQL_CD_TRUE;
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(&dbc, SQL_ATTR_CONNECTION_DEAD, &dead, SQL_IS_UINTEGER, nullptr));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_FALSE), dead);
+    EXPECT_EQ(std::vector<std::string_view>{RdsFuncNames::GetConnectAttr}, g_base_calls);
 }
 
 #if defined(UNICODE) && !defined(_WIN32)

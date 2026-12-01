@@ -24,6 +24,7 @@
 #include "../plugin/dsql/dsql_auth_plugin.h"
 #include "auth_provider.h"
 #include "connection_string_keys.h"
+#include "dsql_connection_lifetime.h"
 #include "logger_wrapper.h"
 #include "map_utils.h"
 #include "plugin_service.h"
@@ -182,6 +183,13 @@ bool DsqlConnectionValidator::CheckSettings(DBC* dbc)
         error = KEY_ENABLE_OCC_RETRY "=1 works only with Aurora DSQL. Use an Aurora DSQL endpoint as SERVER, or set "
                 KEY_AUTH_TYPE "=" VALUE_AUTH_DSQL " or " KEY_DATABASE_DIALECT "=" VALUE_DB_DIALECT_AURORA_DSQL
                 "; otherwise set " KEY_ENABLE_OCC_RETRY "=0.";
+    }
+    // The driver retires only Aurora DSQL connections. Validate returns early off Aurora DSQL, so the rule is here.
+    if (error.empty() && DsqlConnectionLifetime::IsSet(dbc->conn_attr) && !IsDsqlTarget(dbc->conn_attr)) {
+        error = KEY_MAX_CONNECTION_LIFETIME "=" + dbc->conn_attr.at(KEY_MAX_CONNECTION_LIFETIME)
+                + " works only with Aurora DSQL. Use an Aurora DSQL endpoint as SERVER, or set " KEY_AUTH_TYPE "="
+                  VALUE_AUTH_DSQL " or " KEY_DATABASE_DIALECT "=" VALUE_DB_DIALECT_AURORA_DSQL "; otherwise set "
+                  KEY_MAX_CONNECTION_LIFETIME "=0.";
     }
     // The plugin service and chain stay from the handle's first connect, so they fit only a target of the same kind.
     if (error.empty() && dbc->plugin_service) {

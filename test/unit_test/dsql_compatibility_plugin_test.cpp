@@ -16,14 +16,17 @@
 #include <ng-log/logging.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../../driver/driver.h"
@@ -32,6 +35,7 @@
 #include "../../driver/plugin/dsql/dsql_compatibility_plugin.h"
 #include "../../driver/util/connection_string_helper.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/dsql_connection_lifetime.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 
@@ -47,8 +51,8 @@ namespace {
     // The SQLSTATE of the base driver's record 1 on any handle; empty for none.
     std::string g_state;
 
-    // What it got: the last SQLDriverConnect's string, the SQLEndTran, SQLSetConnectAttr and SQLExecDirect calls, in
-    // order, and how many statements it freed.
+    // What it got: the last SQLDriverConnect's string, the SQLEndTran, SQLSetConnectAttr, SQLGetConnectAttr and
+    // SQLExecDirect calls, in order, and how many statements it freed.
     std::string g_conn_str;
     std::vector<std::string> g_calls;
     int g_freed = 0;
@@ -66,6 +70,10 @@ namespace {
 
     std::string SetConnectAttrCall(SQLINTEGER attribute, SQLULEN value) {
         return "SQLSetConnectAttr(" + std::to_string(attribute) + ", " + std::to_string(value) + ")";
+    }
+
+    std::string GetConnectAttrCall(SQLINTEGER attribute) {
+        return "SQLGetConnectAttr(" + std::to_string(attribute) + ")";
     }
 
     std::string EndTranCall(SQLSMALLINT completion_type) {
@@ -95,6 +103,14 @@ namespace {
     SQLRETURN FakeSetConnectAttr(SQLHDBC /*connection*/, SQLINTEGER attribute, SQLPOINTER value,
                                  SQLINTEGER /*length*/) {
         g_calls.push_back(SetConnectAttrCall(attribute, static_cast<SQLULEN>(reinterpret_cast<uintptr_t>(value))));
+        return SQL_SUCCESS;
+    }
+
+    // psqlODBC's answer on an open connection: alive.
+    SQLRETURN FakeGetConnectAttr(SQLHDBC /*connection*/, SQLINTEGER attribute, SQLPOINTER value,
+                                 SQLINTEGER /*buffer_length*/, SQLINTEGER* /*string_length*/) {
+        g_calls.push_back(GetConnectAttrCall(attribute));
+        *static_cast<SQLUINTEGER*>(value) = static_cast<SQLUINTEGER>(SQL_CD_FALSE);
         return SQL_SUCCESS;
     }
 
@@ -146,6 +162,7 @@ namespace {
                 {RdsFuncNames::AllocHandle, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeAllocHandle)},
                 {RdsFuncNames::DriverConnect, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeDriverConnect)},
                 {RdsFuncNames::SetConnectAttr, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetConnectAttr)},
+                {RdsFuncNames::GetConnectAttr, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeGetConnectAttr)},
                 {RdsFuncNames::EndTran, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeEndTran)},
                 {RdsFuncNames::ExecDirect, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeExecDirect)},
                 {RdsFuncNames::GetDiagRec, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeGetDiagRec)},
@@ -612,4 +629,120 @@ TEST_F(DsqlTransactionTest, EnvCommit_TheKept25S03_IsTheEnvironmentsRecord) {
                                              &length, false));
     EXPECT_EQ("25S03", AsciiText(state));
     EXPECT_EQ(ROLLED_BACK, AsciiText(message));
+}
+
+TEST(DsqlConnectionLifetimeParseTest, ParseMaxLifetime_AcceptsUnsetBlankOffAndTheRange) {
+    const std::vector<std::pair<std::map<std::string, std::string>, std::chrono::seconds::rep>> cases = {
+        {{}, 0},
+        {{{KEY_MAX_CONNECTION_LIFETIME, " "}}, 0},
+        {{{KEY_MAX_CONNECTION_LIFETIME, "0"}}, 0},
+        {{{KEY_MAX_CONNECTION_LIFETIME, "120"}}, 120},
+        {{{KEY_MAX_CONNECTION_LIFETIME, "3300"}}, 3300},
+    };
+    for (const auto& [conn_attr, seconds] : cases) {
+        std::string error;
+        const std::optional<std::chrono::seconds> lifetime = DsqlConnectionLifetime::ParseMaxLifetime(conn_attr, error);
+        ASSERT_TRUE(lifetime.has_value()) << error;
+        EXPECT_EQ(seconds, lifetime->count());
+        EXPECT_TRUE(error.empty());
+    }
+}
+
+TEST(DsqlConnectionLifetimeParseTest, ParseMaxLifetime_RejectsBadValuesWithWhatToUse) {
+    for (const std::string value : {"119", "3301", "-1", "55m"}) {
+        std::string error;
+        EXPECT_FALSE(DsqlConnectionLifetime::ParseMaxLifetime({{KEY_MAX_CONNECTION_LIFETIME, value}}, error));
+        EXPECT_EQ("MAX_CONNECTION_LIFETIME=" + value + " (use 0 for off, or an integer from 120 to 3300)", error);
+    }
+}
+
+// An Aurora DSQL connection whose plugin reads the test's clocks.
+class DsqlConnectionLifetimeTest : public DsqlCompatibilityPluginTest {
+protected:
+    std::chrono::steady_clock::time_point steady_now_{};
+    std::chrono::system_clock::time_point system_now_{};
+
+    // Connects to Aurora DSQL with this MAX_CONNECTION_LIFETIME, or without one for "".
+    void ConnectWithLifetime(const std::string& max_lifetime) {
+        UseServer(DSQL_HOST);
+        if (!max_lifetime.empty()) {
+            dbc_.conn_attr.emplace(KEY_MAX_CONNECTION_LIFETIME, max_lifetime);
+        }
+        chain_ = std::make_shared<DsqlCompatibilityPlugin>(&dbc_, std::make_shared<DefaultPlugin>(&dbc_),
+            DsqlConnectionLifetime([this] { return steady_now_; }, [this] { return system_now_; }));
+        dbc_.plugin_head = chain_.get();
+        ASSERT_EQ(SQL_SUCCESS, ConnectChain());
+        g_calls.clear();
+    }
+
+    void Wait(std::chrono::seconds duration) {
+        steady_now_ += duration;
+        system_now_ += duration;
+    }
+
+    // SQLGetConnectAttr(SQL_ATTR_CONNECTION_DEAD), as a driver manager's pool asks it.
+    SQLUINTEGER ConnectionDead() {
+        SQLUINTEGER dead = SQL_CD_TRUE + 1;
+        EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(&dbc_, SQL_ATTR_CONNECTION_DEAD, &dead, SQL_IS_UINTEGER, nullptr));
+        return dead;
+    }
+};
+
+// No round trip, as a pool's check needs: from the lifetime on, psqlODBC isn't asked.
+TEST_F(DsqlConnectionLifetimeTest, ConnectionDead_AtTheLifetime_IsTrueWithoutTheBaseDriver) {
+    ConnectWithLifetime("600");
+    Wait(std::chrono::seconds(599));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_FALSE), ConnectionDead());
+    EXPECT_EQ(std::vector<std::string>{GetConnectAttrCall(SQL_ATTR_CONNECTION_DEAD)}, g_calls);
+
+    Wait(std::chrono::seconds(1));
+    SQLUINTEGER dead = SQL_CD_FALSE;
+    SQLINTEGER length = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(&dbc_, SQL_ATTR_CONNECTION_DEAD, &dead, SQL_IS_UINTEGER, &length));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_TRUE), dead);
+    EXPECT_EQ(static_cast<SQLINTEGER>(sizeof(SQLUINTEGER)), length);
+    EXPECT_EQ(1U, g_calls.size());
+    EXPECT_EQ(nullptr, dbc_.err);
+
+    SQLUINTEGER autocommit = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT, &autocommit, SQL_IS_UINTEGER, nullptr));
+    EXPECT_EQ(GetConnectAttrCall(SQL_ATTR_AUTOCOMMIT), g_calls.back());
+}
+
+// Off unless set: however old the connection, psqlODBC answers.
+TEST_F(DsqlConnectionLifetimeTest, ConnectionDead_LifetimeUnset_AsksTheBaseDriver) {
+    ConnectWithLifetime("");
+    Wait(std::chrono::hours(2));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_FALSE), ConnectionDead());
+    EXPECT_EQ(std::vector<std::string>{GetConnectAttrCall(SQL_ATTR_CONNECTION_DEAD)}, g_calls);
+}
+
+// The machine slept: the steady clock counted 10 minutes, Aurora DSQL's limit all 60.
+TEST_F(DsqlConnectionLifetimeTest, ConnectionDead_CountsTheTimeAsleep) {
+    ConnectWithLifetime("3300");
+    steady_now_ += std::chrono::minutes(10);
+    system_now_ += std::chrono::minutes(60);
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_TRUE), ConnectionDead());
+}
+
+// The system time was set back: the connection doesn't get younger.
+TEST_F(DsqlConnectionLifetimeTest, ConnectionDead_SystemTimeSetBack_CountsTheSteadyAge) {
+    ConnectWithLifetime("3300");
+    steady_now_ += std::chrono::minutes(55);
+    system_now_ -= std::chrono::hours(2);
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_TRUE), ConnectionDead());
+}
+
+// After a disconnect psqlODBC answers, and a new connect on the handle starts the age again.
+TEST_F(DsqlConnectionLifetimeTest, ConnectionDead_ANewConnectStartsOver) {
+    ConnectWithLifetime("600");
+    Wait(std::chrono::seconds(600));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_TRUE), ConnectionDead());
+
+    dbc_.conn_status = CONN_NOT_CONNECTED;
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_FALSE), ConnectionDead());
+    ASSERT_EQ(SQL_SUCCESS, ConnectChain());
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_FALSE), ConnectionDead());
+    Wait(std::chrono::seconds(600));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_CD_TRUE), ConnectionDead());
 }

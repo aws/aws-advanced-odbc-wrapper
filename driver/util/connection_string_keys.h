@@ -192,6 +192,9 @@
 #define KEY_OCC_MAX_DELAY_MS "OCC_MAX_DELAY_MS"
 #define KEY_OCC_JITTER_FACTOR "OCC_JITTER_FACTOR"
 
+/* Aurora DSQL Connection Lifetime */
+#define KEY_MAX_CONNECTION_LIFETIME "MAX_CONNECTION_LIFETIME"
+
 /* Underlying Driver Possible Aliases */
 // UID
 #define ALIAS_KEY_USERNAME_1 "USER"

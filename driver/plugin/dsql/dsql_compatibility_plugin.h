@@ -21,13 +21,16 @@
 #include <string>
 
 #include "../../driver.h"
+#include "../../util/dsql_connection_lifetime.h"
 #include "../base_plugin.h"
 
 // What the wrapper changes so that psqlODBC works on Aurora DSQL. It sits directly above DefaultPlugin, and only in the
 // chain of a connection that targets Aurora DSQL (AddToChain).
 class DsqlCompatibilityPlugin : public BasePlugin {
 public:
-    DsqlCompatibilityPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin);
+    // lifetime: the connection's age, on the real clocks unless a test passes its own.
+    DsqlCompatibilityPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin,
+                            DsqlConnectionLifetime lifetime = DsqlConnectionLifetime());
 
     // next wrapped in this plugin when the connection targets Aurora DSQL (DsqlConnectionValidator::IsDsqlTarget),
     // else next unchanged.
@@ -40,7 +43,8 @@ public:
     // Sets the forced options and drops psqlODBC attributes set before connect that would undo them. With an auth type
     // other than DSQL it also sets the postgres database when none is set and, for an SSLmode psqlODBC would run as
     // disable, the TLS defaults (DsqlAuthPlugin::ApplyTlsDefaults, OTHER_AUTH). A connect that succeeds returns 01S02
-    // for that SSLmode and for a dropped isolation level; one that fails puts the attributes back.
+    // for that SSLmode and for a dropped isolation level; one that fails puts the attributes back. A connect that
+    // succeeds also starts the connection's age, from before the base connect, with its MAX_CONNECTION_LIFETIME.
     SQLRETURN Connect(
         SQLHDBC        ConnectionHandle,
         SQLHWND        WindowHandle,
@@ -58,6 +62,15 @@ public:
         SQLINTEGER     Attribute,
         SQLPOINTER     ValuePtr,
         SQLINTEGER     StringLength) override;
+
+    // SQL_ATTR_CONNECTION_DEAD on an open connection at least MAX_CONNECTION_LIFETIME old: SQL_CD_TRUE, without
+    // calling psqlODBC, so a driver manager's pool replaces the connection.
+    std::optional<SQLRETURN> TryGetConnectAttr(
+        SQLHDBC        ConnectionHandle,
+        SQLINTEGER     Attribute,
+        SQLPOINTER     ValuePtr,
+        SQLINTEGER     BufferLength,
+        SQLINTEGER *   StringLengthPtr) override;
 
     // SQL_TXN_ISOLATION_OPTION on a connection whose wrapped handle is allocated: SQL_TXN_REPEATABLE_READ.
     std::optional<SQLRETURN> TryGetInfo(
@@ -79,6 +92,9 @@ public:
     std::optional<SQLRETURN> TryEndTran(
         SQLHDBC        ConnectionHandle,
         SQLSMALLINT    CompletionType) override;
+
+private:
+    DsqlConnectionLifetime lifetime_;
 };
 
 #endif // DSQL_COMPATIBILITY_PLUGIN_H_

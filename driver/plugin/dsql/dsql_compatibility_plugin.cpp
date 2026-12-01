@@ -32,6 +32,7 @@
 #include "../../odbcapi_rds_helper.h"
 #include "../../util/auth_provider.h"
 #include "../../util/connection_string_keys.h"
+#include "../../util/dsql_connection_lifetime.h"
 #include "../../util/dsql_connection_validator.h"
 #include "../../util/logger_wrapper.h"
 #include "../../util/map_utils.h"
@@ -311,8 +312,9 @@ namespace {
     }
 }  // namespace
 
-DsqlCompatibilityPlugin::DsqlCompatibilityPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin)
-    : BasePlugin(dbc, std::move(next_plugin))
+DsqlCompatibilityPlugin::DsqlCompatibilityPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin,
+                                                 DsqlConnectionLifetime lifetime)
+    : BasePlugin(dbc, std::move(next_plugin)), lifetime_(std::move(lifetime))
 {
     this->plugin_name_ = "DSQL_COMPATIBILITY";
 }
@@ -389,6 +391,8 @@ SQLRETURN DsqlCompatibilityPlugin::Connect(
         }
     }
 
+    // The age counts from before the base connect, so it is never less than the server's.
+    const DsqlConnectionLifetime::Instant started_at = lifetime_.Now();
     SQLRETURN ret = ConnectNext(
         ConnectionHandle, WindowHandle, OutConnectionString, BufferLength, StringLengthPtr, DriverCompletion);
     if (!SQL_SUCCEEDED(ret)) {
@@ -400,6 +404,10 @@ SQLRETURN DsqlCompatibilityPlugin::Connect(
         dbc->attr_map = std::move(attr_map_as_set);
         return ret;
     }
+    // RDS_InitializeConnection has checked the value, which is read again on every connect.
+    std::string unused_error;
+    lifetime_.Start(started_at, DsqlConnectionLifetime::ParseMaxLifetime(dbc->conn_attr, unused_error)
+                                    .value_or(DsqlConnectionLifetime::DEFAULT_MAX_LIFETIME));
     // The wrapper keeps one record per handle, so the changes are reported, in one record, only when nothing else is,
     // as DsqlAuthPlugin does.
     if (ret == SQL_SUCCESS && !notice.empty()) {
@@ -449,6 +457,27 @@ std::optional<SQLRETURN> DsqlCompatibilityPlugin::TrySetConnectAttr(
             break;
     }
     return BasePlugin::TrySetConnectAttr(ConnectionHandle, Attribute, ValuePtr, StringLength);
+}
+
+std::optional<SQLRETURN> DsqlCompatibilityPlugin::TryGetConnectAttr(
+    SQLHDBC        ConnectionHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     BufferLength,
+    SQLINTEGER *   StringLengthPtr)
+{
+    const DBC* dbc = static_cast<DBC*>(ConnectionHandle);
+    // No round trip, as a pool's check needs: the answer comes from the connection's age.
+    if (Attribute == SQL_ATTR_CONNECTION_DEAD && dbc->conn_status == CONN_CONNECTED && lifetime_.IsRetired()) {
+        if (ValuePtr != nullptr) {
+            *static_cast<SQLUINTEGER*>(ValuePtr) = static_cast<SQLUINTEGER>(SQL_CD_TRUE);
+        }
+        if (StringLengthPtr != nullptr) {
+            *StringLengthPtr = static_cast<SQLINTEGER>(sizeof(SQLUINTEGER));
+        }
+        return SQL_SUCCESS;
+    }
+    return BasePlugin::TryGetConnectAttr(ConnectionHandle, Attribute, ValuePtr, BufferLength, StringLengthPtr);
 }
 
 std::optional<SQLRETURN> DsqlCompatibilityPlugin::TryGetInfo(
