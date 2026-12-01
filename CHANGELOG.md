@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Removed the ICU dependency. UTF-8/UTF-16/UTF-32 conversion is now done in-house (`driver/util/utf_conversion.h`), so the driver no longer needs `libicu` installed or shipped; malformed input is replaced with U+FFFD. Connection string keys and option values are now upper-cased for ASCII characters only
+
 ### Fixed
 
 - Debug builds no longer log the generated IAM authentication token [(PR #167)](https://github.com/aws/aws-advanced-odbc-wrapper/pull/167)

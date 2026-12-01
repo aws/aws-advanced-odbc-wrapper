@@ -66,6 +66,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/sliding_cache_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sql_query_analyzer_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sso_browser_login_util_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/error_handling_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/html_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/limitless_plugin_test.cpp
@@ -176,19 +177,6 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 )
 
 gtest_discover_tests(${PROJECT_NAME})
-
-# Copy ICU for Windows Builds ------------------------------------------------------------------------------------
-if(WIN32)
-    string(REGEX MATCH "^[0-9]+" ICU_MAJOR ${ICU_VERSION})
-    set(THIRD_PARTY_DLL
-        ${ICU_ROOT}/bin64/icuuc${ICU_MAJOR}.dll
-        ${ICU_ROOT}/bin64/icudt${ICU_MAJOR}.dll
-    )
-    foreach(dll_path IN LISTS THIRD_PARTY_DLL)
-        message("Copying File ${dll_path}")
-        file(COPY ${dll_path} DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_BUILD_TYPE})
-    endforeach()
-endif()
 
 # Copy External Dependencies -------------------------------------------------------------------------------------
 if(MSVC)

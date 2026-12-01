@@ -23,7 +23,7 @@ This document defines the `#include` standard for the AWS Advanced ODBC Wrapper.
    |        2 | ODBC headers: `<sql.h>`, `<sqlext.h>`, `<sqltypes.h>`, `<odbcinst.h>`, `<sqlucode.h>` |
    |        3 | Other platform/system C headers: `<tchar.h>`, `<dlfcn.h>`, `<unistd.h>`, ...               |
    |        4 | C++ standard library: `<string>`, `<memory>`, `<vector>`, ...                              |
-   |        5 | Third party: `<aws/...>`, `<ng-log/...>`, `"unicode/..."`, `<gtest/...>`, `<gmock/...>`    |
+   |        5 | Third party: `<aws/...>`, `<ng-log/...>`, `<gtest/...>`, `<gmock/...>`                      |
    |        6 | Project-local headers: `"driver.h"`, `"../util/rds_utils.h"`, ...                          |
 
 3. Files must include what it uses, and does not rely on a transitive include.

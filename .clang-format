@@ -62,8 +62,6 @@ IncludeCategories:
   # Third party.
   - Regex:           '<(aws|ng-log|gtest|gmock)/'
     Priority:        5
-  - Regex:           '"unicode/'
-    Priority:        5
   # Project-local headers.
   - Regex:           '".*"'
     Priority:        6
