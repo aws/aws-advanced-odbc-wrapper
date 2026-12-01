@@ -19,7 +19,6 @@
 
 #include "auth_mock_objects.h"
 
-#include "../../driver/error.h"
 #include "../../driver/plugin/federated/adfs_auth_plugin.h"
 #include "../../driver/util/aws_sdk_helper.h"
 #include "../../driver/util/connection_string_keys.h"
@@ -170,40 +169,4 @@ TEST_F(AdfsSamlUtilTest, GetSamlAssertion_BadSamlResponse) {
     AdfsSamlUtil adfs_saml_util(conn_attr_, mock_http_client_, mock_sts_client_);
     std::string adfs_saml = adfs_saml_util.GetSamlAssertion();
     EXPECT_STREQ("", adfs_saml.c_str());
-}
-
-// A missing IdP user or password is a credential error (28000), like an empty UID
-TEST_F(AdfsSamlUtilTest, Construct_MissingIdpUsername_ThrowsInvalidAuthorization) {
-    conn_attr_.erase(KEY_IDP_USERNAME);
-    try {
-        AdfsSamlUtil adfs_saml_util(conn_attr_, mock_http_client_, mock_sts_client_);
-        FAIL() << "Expected ConnectionSetupError";
-    } catch (const ConnectionSetupError& ex) {
-        EXPECT_EQ(ERR_INVALID_AUTHORIZATION_SPECIFICATION, ex.GetSqlState());
-        EXPECT_NE(std::string::npos, std::string(ex.what()).find(KEY_IDP_USERNAME));
-    }
-}
-
-TEST_F(AdfsSamlUtilTest, Construct_MissingIdpPassword_ThrowsInvalidAuthorization) {
-    conn_attr_.insert_or_assign(KEY_IDP_PASSWORD, "");
-    try {
-        AdfsSamlUtil adfs_saml_util(conn_attr_, mock_http_client_, mock_sts_client_);
-        FAIL() << "Expected ConnectionSetupError";
-    } catch (const ConnectionSetupError& ex) {
-        EXPECT_EQ(ERR_INVALID_AUTHORIZATION_SPECIFICATION, ex.GetSqlState());
-        EXPECT_NE(std::string::npos, std::string(ex.what()).find(KEY_IDP_PASSWORD));
-    }
-}
-
-// Other missing settings are configuration errors, reported as 01S00 by the plugin chain setup
-TEST_F(AdfsSamlUtilTest, Construct_MissingIdpEndpoint_ThrowsConfigurationError) {
-    conn_attr_.erase(KEY_IDP_ENDPOINT);
-    try {
-        AdfsSamlUtil adfs_saml_util(conn_attr_, mock_http_client_, mock_sts_client_);
-        FAIL() << "Expected std::runtime_error";
-    } catch (const ConnectionSetupError&) {
-        FAIL() << "A missing IDP_ENDPOINT is not a credential error";
-    } catch (const std::runtime_error& ex) {
-        EXPECT_NE(std::string::npos, std::string(ex.what()).find(KEY_IDP_ENDPOINT));
-    }
 }

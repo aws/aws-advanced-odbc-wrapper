@@ -24,7 +24,6 @@
 #include <array>
 #include <cstdint>
 #include <map>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -242,18 +241,5 @@ struct ErrInfo {
     }
 
 }; // ERR_INFO
-
-// Thrown while the plugins are built, to report its own SQLSTATE. Any other exception there is reported as 01S00.
-class ConnectionSetupError : public std::runtime_error {
-public:
-    ConnectionSetupError(const std::string& msg, SQL_STATE_CODE sql_state)
-        : std::runtime_error(msg), sql_state_(sql_state)
-    {}
-
-    [[nodiscard]] SQL_STATE_CODE GetSqlState() const { return sql_state_; }
-
-private:
-    SQL_STATE_CODE sql_state_;
-};
 
 #endif // ERROR_H_
