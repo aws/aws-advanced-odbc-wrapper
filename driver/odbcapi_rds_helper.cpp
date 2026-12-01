@@ -17,6 +17,7 @@
 #include "util/auth_provider.h"
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -29,6 +30,7 @@
 #include "plugin/default_plugin.h"
 #include "plugin/dsql/dsql_auth_plugin.h"
 #include "plugin/dsql/dsql_compatibility_plugin.h"
+#include "plugin/dsql/dsql_occ_retry_plugin.h"
 #include "plugin/failover/failover_plugin.h"
 #include "plugin/federated/adfs_auth_plugin.h"
 #include "plugin/federated/aws_sso_auth_plugin.h"
@@ -1365,6 +1367,9 @@ SQLRETURN RDS_SQLExecDirect(
         return SQL_ERROR;
     }
 
+    // A direct execute replaces any prepared statement on the handle.
+    stmt->prepared_text.clear();
+
     SQLTCHAR* stmt_text = StatementText;
 #if UNICODE
     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
@@ -2482,6 +2487,9 @@ SQLRETURN RDS_SQLPrepare(
 
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
+    // Kept for SQLExecute, which passes no text down the plugin chain: what the base driver prepared, TextLength
+    // characters unless that is SQL_NTS, and never past a NUL.
+    stmt->prepared_text.clear();
     if (!HasWrappedHandle(stmt)) {
         return SQL_INVALID_HANDLE;
     }
@@ -2494,7 +2502,16 @@ SQLRETURN RDS_SQLPrepare(
             stmt_converted.tchar_ptr,
             TextLength
     );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    if (SQL_SUCCEEDED(ret) && StatementText != nullptr && dbc->keep_prepared_text) {
+#if UNICODE
+        stmt->prepared_text = ConvertUserAppToUTF8(odbc_helper->GetUse4BytesUserApp(), StatementText, TextLength);
+#else
+        const char* text = reinterpret_cast<const char*>(StatementText);
+        stmt->prepared_text = TextLength == SQL_NTS ? std::string(text) : std::string(text, strnlen(text, static_cast<size_t>(TextLength)));
+#endif
+    }
+    return ret;
 }
 
 SQLRETURN RDS_SQLPrimaryKeys(
@@ -3153,6 +3170,13 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str,
                 && dbc->conn_attr.at(KEY_ENABLE_BLUE_GREEN) == VALUE_BOOL_TRUE)
             {
                 plugin_head = std::make_shared<BlueGreenPlugin>(dbc, plugin_head);
+            }
+
+            // Aurora DSQL OCC retry, outermost: a retry runs the rest of the chain again.
+            if (dbc->conn_attr.contains(KEY_ENABLE_OCC_RETRY)
+                && dbc->conn_attr.at(KEY_ENABLE_OCC_RETRY) == VALUE_BOOL_TRUE)
+            {
+                plugin_head = std::make_shared<DsqlOccRetryPlugin>(dbc, plugin_head);
             }
 
             // Finalize and track in DBC

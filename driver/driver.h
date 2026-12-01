@@ -126,6 +126,8 @@ struct DBC {
     // A statement call failed or warned since the transaction began, so the server may have ended the transaction.
     // Atomic: SQLParamData sets it holding only the statement's lock.
     std::atomic<bool> statement_failed_in_transaction = false;
+    // A plugin in the chain reads STMT::prepared_text, so SQLPrepare keeps it.
+    bool keep_prepared_text = false;
 
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
@@ -183,6 +185,9 @@ struct STMT {
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
     std::string cursor_name;
+    // UTF-8 text of the last successful SQLPrepare, when DBC::keep_prepared_text is set: SQLExecute passes no text down
+    // the plugin chain.
+    std::string prepared_text;
 
     // Buffers for UTF32 support
     std::vector<BoundColBuffer> bound_col_buffers;      // Intercepted WCHAR column bindings

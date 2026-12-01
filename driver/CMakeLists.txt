@@ -83,6 +83,7 @@ set(INC
     ## DSQL
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_auth_plugin.h
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_compatibility_plugin.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_occ_retry_plugin.h
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_plugin_helper.h
     ## IAM
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/iam/iam_auth_plugin.h
@@ -206,6 +207,7 @@ set(SRC
     ## DSQL
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_auth_plugin.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_compatibility_plugin.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_occ_retry_plugin.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/dsql/dsql_plugin_helper.cpp
     ## IAM
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/iam/iam_auth_plugin.cpp
