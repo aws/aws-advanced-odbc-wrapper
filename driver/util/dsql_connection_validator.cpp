@@ -176,6 +176,13 @@ bool DsqlConnectionValidator::CheckSettings(DBC* dbc)
     if (DsqlAuthPlugin::ExpandClusterId(dbc->conn_attr, error, state)) {
         error = Validate(dbc->conn_attr);
     }
+    // The OCC retry plugin works only with Aurora DSQL. Validate checks only Aurora DSQL connections, so the rule is here.
+    if (error.empty() && MapUtils::GetStringValue(dbc->conn_attr, KEY_ENABLE_OCC_RETRY, "") == VALUE_BOOL_TRUE
+        && !IsDsqlTarget(dbc->conn_attr)) {
+        error = KEY_ENABLE_OCC_RETRY "=1 works only with Aurora DSQL. Use an Aurora DSQL endpoint as SERVER, or set "
+                KEY_AUTH_TYPE "=" VALUE_AUTH_DSQL " or " KEY_DATABASE_DIALECT "=" VALUE_DB_DIALECT_AURORA_DSQL
+                "; otherwise set " KEY_ENABLE_OCC_RETRY "=0.";
+    }
     // The plugin service and chain stay from the handle's first connect, so they fit only a target of the same kind.
     if (error.empty() && dbc->plugin_service) {
         const bool first_was_dsql = IsDsqlTarget(dbc->plugin_service->GetOriginalConnAttr());
