@@ -211,6 +211,33 @@ TEST_F(DsqlConnectionValidatorInitTest, ClusterId_NoRegion_Fails28000) {
     EXPECT_EQ("28000", dbc_->err->sqlstate);
 }
 
+// The driver retires only Aurora DSQL connections, so the option set on another database fails its connect.
+TEST_F(DsqlConnectionValidatorInitTest, OtherDatabase_LifetimeSet_Fails08001BeforeTheDriverLoad) {
+    dbc_->conn_attr = {{KEY_SERVER, AURORA_HOST}, {"MAX_CONNECTION_LIFETIME", "1800"}, {KEY_BASE_DRIVER, MISSING_DRIVER}};
+
+    EXPECT_EQ(SQL_ERROR, RDS_InitializeConnection(dbc_, ""));
+
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("08001", dbc_->err->sqlstate);
+    EXPECT_EQ("MAX_CONNECTION_LIFETIME=1800 works only with Aurora DSQL. Use an Aurora DSQL endpoint as SERVER, or set "
+              "RDS_AUTH_TYPE=DSQL or DATABASE_DIALECT=AURORA_DSQL; otherwise set MAX_CONNECTION_LIFETIME=0.",
+              dbc_->err->error_msg);
+    EXPECT_FALSE(env_->driver_lib_loader);
+}
+
+// A value out of range fails the connect, with what to use instead.
+TEST_F(DsqlConnectionValidatorInitTest, BadLifetime_Fails01S00BeforeTheDriverLoad) {
+    dbc_->conn_attr = {{KEY_SERVER, DSQL_HOST}, {"MAX_CONNECTION_LIFETIME", "3600"}, {KEY_BASE_DRIVER, MISSING_DRIVER}};
+
+    EXPECT_EQ(SQL_ERROR, RDS_InitializeConnection(dbc_, ""));
+
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("01S00", dbc_->err->sqlstate);
+    EXPECT_NE(std::string::npos, dbc_->err->error_msg.find(
+        "MAX_CONNECTION_LIFETIME=3600 (use 0 for off, or an integer from 120 to 3300)")) << dbc_->err->error_msg;
+    EXPECT_FALSE(env_->driver_lib_loader);
+}
+
 // RDS_InitializeConnection up to a working chain: the environment already holds a loader for the driver's path, which
 // doesn't load, and a base environment handle.
 class DsqlConnectionValidatorReuseTest : public testing::Test {
