@@ -56,7 +56,6 @@ protected:
             .withDatabase(test_db)
             .withEnableClusterFailover(true)
             .withDatabaseDialect(test_dialect)
-            .withFailoverTimeout(120000)
             .withHostPattern("?" + db_conn_str_suffix + ":" + std::to_string(test_port))
             .getString();
     }

@@ -58,7 +58,6 @@ private:
     std::unique_ptr<TOXIPROXY::TOXIPROXY_CLIENT> api_client_;
     // The proxy object, used to create and delete toxics.
     TOXIPROXY::PROXY* proxy_ = nullptr;
-    bool proxy_created_ = false;
 };
 
 #endif  // TOXIPROXY_HELPER_H_

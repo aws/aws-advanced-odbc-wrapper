@@ -31,8 +31,7 @@ void ToxiproxyHelper::CreateProxy(const std::string& upstream_host, const int up
     http_client_ = std::make_unique<TOXIPROXY::TOXIPROXY_HTTP_CLIENT>("http", host_, port_);
     http_client_->delete_path(ProxyPath());
 
-    // The client returns an empty string value instead of throwing when the server cannot be reached.
-    // Posting to /proxies instead of using client->create_proxy() due to bug in library which is using /proxies/ instead.
+    // Post to /proxies to create a new proxy. The upstream host and port are passed in as parameters.
     const auto created = http_client_->post("/proxies", nlohmann::json{
         {"name", PROXY_NAME},
         {"listen", "127.0.0.1:" + std::to_string(listen_port_)},
@@ -40,42 +39,44 @@ void ToxiproxyHelper::CreateProxy(const std::string& upstream_host, const int up
     if (!created.is_object() || created.contains("error")) {
         throw std::runtime_error("Toxiproxy create proxy failed: " + created.dump());
     }
-    proxy_created_ = true;
 
     api_client_ = std::make_unique<TOXIPROXY::TOXIPROXY_CLIENT>(host_, port_);
     proxy_ = api_client_->get_proxy(PROXY_NAME);
 }
 
 void ToxiproxyHelper::DisableConnectivity(const int duration_ms) const {
-    const auto toxics = proxy_->get_toxics();
+    if (proxy_) {
+        const auto toxics = proxy_->get_toxics();
 
-    if (toxics) {
-        toxics->timeout(DOWNSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::DOWNSTREAM, duration_ms);
-        toxics->timeout(UPSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::UPSTREAM, duration_ms);
+        if (toxics) {
+            toxics->timeout(DOWNSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::DOWNSTREAM, duration_ms);
+            toxics->timeout(UPSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::UPSTREAM, duration_ms);
+        }
     }
 }
 
 void ToxiproxyHelper::EnableConnectivity() const {
-    const auto toxics = proxy_->get_toxics();
+    if (proxy_) {
+        const auto toxics = proxy_->get_toxics();
 
-    if (toxics) {
-        TOXIPROXY::TOXIC* downstream = toxics->get(DOWNSTREAM_TOXIC);
-        TOXIPROXY::TOXIC* upstream = toxics->get(UPSTREAM_TOXIC);
+        if (toxics) {
+            TOXIPROXY::TOXIC* downstream = toxics->get(DOWNSTREAM_TOXIC);
+            TOXIPROXY::TOXIC* upstream = toxics->get(UPSTREAM_TOXIC);
 
-        if (downstream) {
-            downstream->remove();
-        }
-        if (upstream) {
-            upstream->remove();
+            if (downstream) {
+                downstream->remove();
+            }
+            if (upstream) {
+                upstream->remove();
+            }
         }
     }
 }
 
 void ToxiproxyHelper::DeleteProxy() noexcept {
     try {
-        if (http_client_ && proxy_created_) {
+        if (http_client_ && proxy_) {
             http_client_->delete_path(ProxyPath());
-            proxy_created_ = false;
         }
     } catch (const std::exception& e) {
         std::cout << "[Toxiproxy] Cleanup failed: " << e.what() << std::endl;
