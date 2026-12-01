@@ -12,7 +12,7 @@ Sample connection string, with the Unicode wrapper on Linux:
 DRIVER={AWS Advanced ODBC Wrapper Unicode};SERVER=abcdefghijklmnopqrstuvwxyz.dsql.us-east-1.on.aws;RDS_AUTH_TYPE=DSQL;BASE_DRIVER=/usr/lib/x86_64-linux-gnu/odbc/psqlodbcw.so;
 ```
 
-`RDS_AUTH_TYPE=DSQL` makes the wrapper sign an Aurora DSQL authentication token for each connection. For its options, TLS, region and cluster IDs, see the [Aurora DSQL Authentication Plugin](./plugins/aurora-dsql-authentication-plugin.md).
+`RDS_AUTH_TYPE=DSQL` makes the wrapper sign an Aurora DSQL authentication token for each connection. For its options, TLS, region and cluster IDs, see the [Aurora DSQL Authentication Plugin](./plugins/aurora-dsql-authentication-plugin.md). To retry statements that fail with an optimistic concurrency control (OCC) conflict, see the [OCC Retry Plugin](./plugins/occ-retry-plugin.md).
 
 The warnings on this page go to the wrapper's log, in the `aws-odbc-wrapper` folder of the user's temporary directory (see [Logging](./using-the-aws-odbc-wrapper.md#logging)).
 
@@ -151,6 +151,16 @@ The reason at the end is the first that holds of `RDS_AUTH_TYPE=DSQL`, `SERVER i
 
 `ENABLE_AURORA_INITIAL_CONNECTION_STRATEGY` isn't rejected: that plugin does nothing for a host that isn't an Aurora cluster endpoint.
 
+### OCC Retry Outside Aurora DSQL
+
+`ENABLE_OCC_RETRY=1` on a connection that isn't Aurora DSQL fails the connect:
+
+```
+ENABLE_OCC_RETRY=1 works only with Aurora DSQL. Use an Aurora DSQL endpoint as SERVER, or set RDS_AUTH_TYPE=DSQL or DATABASE_DIALECT=AURORA_DSQL; otherwise set ENABLE_OCC_RETRY=0.
+```
+
+See the [OCC Retry Plugin](./plugins/occ-retry-plugin.md#requirements).
+
 ### A Handle Used for Another Database
 
 A connection handle keeps the kind of database it was first used to connect to. When a handle that was first used to connect to Aurora DSQL connects to a database that isn't Aurora DSQL, or a handle that was first used to connect to another database connects to Aurora DSQL, the connect fails with SQLSTATE `08001`. Allocate a new connection handle for the other database. A later connect on the same handle also keeps the settings of its earlier connects that its connection string doesn't replace, such as a leftover `RDS_AUTH_TYPE=DSQL`, so such a connect can count as Aurora DSQL and fail with another error: allocate a new handle for it too.
@@ -168,7 +178,7 @@ The wrapper passes these errors through unchanged. For the other limits, such as
 
 ### Conflicts
 
-Aurora DSQL uses optimistic concurrency control and takes no locks: it checks for conflicts when the transaction commits. When another transaction changed the same rows and committed first, the transaction fails with SQLSTATE `40001`, usually at `COMMIT` (in autocommit mode, at the statement). Roll back and run the whole transaction again. `SELECT ... FOR UPDATE` doesn't make other transactions wait: Aurora DSQL checks the selected rows at commit as if the transaction had written them, so the transaction fails with `40001` when another one changed them and committed first ([Concurrency control in Aurora DSQL](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html)).
+Aurora DSQL uses optimistic concurrency control and takes no locks: it checks for conflicts when the transaction commits. When another transaction changed the same rows and committed first, the transaction fails with SQLSTATE `40001`, usually at `COMMIT` (in autocommit mode, at the statement). Roll back and run the whole transaction again, as in [Retrying Transactions](./plugins/occ-retry-plugin.md#retrying-transactions); the [OCC Retry Plugin](./plugins/occ-retry-plugin.md) can retry single statements in autocommit mode. `SELECT ... FOR UPDATE` doesn't make other transactions wait: Aurora DSQL checks the selected rows at commit as if the transaction had written them, so the transaction fails with `40001` when another one changed them and committed first ([Concurrency control in Aurora DSQL](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html)).
 
 ### Catalog Functions
 
@@ -190,5 +200,6 @@ A tool that builds `UPDATE` and `DELETE` statements from these key columns then 
 
 - [Using the AWS Advanced ODBC Wrapper](./using-the-aws-odbc-wrapper.md)
 - [Aurora DSQL Authentication Plugin](./plugins/aurora-dsql-authentication-plugin.md)
+- [OCC Retry Plugin](./plugins/occ-retry-plugin.md)
 - [What is Amazon Aurora DSQL?](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html)
 - [Migrating from PostgreSQL to Aurora DSQL](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-migration-guide.html)

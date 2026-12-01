@@ -15,6 +15,7 @@
         - [Failover Plugin](./using-the-aws-odbc-wrapper/plugins/failover-plugin.md)
         - [IAM Authentication Plugin](./using-the-aws-odbc-wrapper/plugins/iam-authentication-plugin.md)
         - [Limitless Plugin](./using-the-aws-odbc-wrapper/plugins/limitless-plugin.md)
+        - [OCC Retry Plugin](./using-the-aws-odbc-wrapper/plugins/occ-retry-plugin.md)
         - [Okta Authentication Plugin](./using-the-aws-odbc-wrapper/plugins/okta-authentication-plugin.md)
         - [Read/Write Splitting Plugin](./using-the-aws-odbc-wrapper/plugins/read-write-splitting-plugin.md)
         - [Secrets Manager Plugin](./using-the-aws-odbc-wrapper/plugins/secrets-manager-plugin.md)
