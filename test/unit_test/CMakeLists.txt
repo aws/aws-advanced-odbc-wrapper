@@ -53,6 +53,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/dsql_auth_provider_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dsql_compatibility_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dsql_connection_validator_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsql_occ_retry_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_guard_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
