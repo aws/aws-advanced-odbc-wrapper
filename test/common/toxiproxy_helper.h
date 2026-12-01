@@ -48,7 +48,7 @@ private:
     static std::string ProxyPath();
 
     // Toxiproxy server host and port, and the port on which the proxy listens for connections from the driver.
-    std::string host_ = "localhost";
+    std::string host_ = "127.0.0.1";
     int port_ = 8474;
     int listen_port_ = 18474;
 
