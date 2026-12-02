@@ -43,6 +43,9 @@ protected:
     virtual std::string ResolveRegion(DBC* dbc);
     virtual bool EnsureCredentials(DBC* dbc, const std::string& region, std::string& out_error);
     virtual bool RefreshCredentials(DBC* dbc, const std::string& region);
+    // Called when the base driver rejects the connect, with whether the dialect counts its error as an access error and
+    // the message. Does nothing by default.
+    virtual void OnConnectError(DBC* dbc, bool is_access_error, const std::string& error_message) {}
 
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
     std::shared_ptr<AuthProvider> auth_provider_;
