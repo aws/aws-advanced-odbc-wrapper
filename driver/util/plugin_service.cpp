@@ -28,6 +28,7 @@
 #include "../host_selector/highest_weight_host_selector.h"
 #include "../host_selector/random_host_selector.h"
 #include "../host_selector/round_robin_host_selector.h"
+#include "auth_provider.h"
 #include "map_utils.h"
 #include "number_utils.h"
 #include "plugin_chain_builder.h"
@@ -340,7 +341,7 @@ std::shared_ptr<Dialect> PluginService::InitDialect(const std::map<std::string, 
         // Aurora DSQL has no topology. Detect it, from the endpoint or the auth type, before the psqlODBC
         // driver-name default (Aurora PostgreSQL) starts a topology monitor.
         if (RdsUtils::IsDsqlDns(host)
-            || RDS_STR_UPPER(MapUtils::GetStringValue(conn_info, KEY_AUTH_TYPE, "")) == VALUE_AUTH_DSQL)
+            || AuthProvider::AuthTypeFromString(MapUtils::GetStringValue(conn_info, KEY_AUTH_TYPE, "")) == AuthType::DSQL)
         {
             dialect = DatabaseDialectType::AURORA_DSQL;
         }

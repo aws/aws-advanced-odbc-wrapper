@@ -158,6 +158,7 @@ SQLRETURN BaseTokenAuthPlugin::Connect(
     }
     const bool is_access_error = dialect_ && !sql_state.empty()
         && dialect_->IsSqlStateAccessError(sql_state.c_str(), error_message);
+    OnConnectError(dbc, is_access_error, error_message);
 
     // Only retry with a fresh token if the token was from cache AND the error is an access/login error.
     // Non-access errors (network, DNS, etc.) are not token-related and should not trigger a retry.
