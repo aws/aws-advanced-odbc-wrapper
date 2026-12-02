@@ -17,6 +17,13 @@
 
 class RdsStringsTest : public testing::Test {};
 
+TEST_F(RdsStringsTest, AsciiLower_FoldsOnlyAsciiLetters) {
+    EXPECT_EQ("abc-xyz_019.on.aws", AsciiLower("AbC-XyZ_019.ON.AWS"));
+    EXPECT_EQ("", AsciiLower(""));
+    // UTF-8 bytes stay as they are: U+0130 (capital I with dot) and U+00DC (capital U with diaeresis).
+    EXPECT_EQ("\xC4\xB0\xC3\x9C", AsciiLower("\xC4\xB0\xC3\x9C"));
+}
+
 #ifdef UNICODE
 
 TEST_F(RdsStringsTest, SimpleConversion) {
