@@ -98,13 +98,36 @@ TEST_F(SecretsManagerIntegrationTest, EnableSecretsManagerWrongRegion) {
     EXPECT_EQ(SQL_SUCCESS, rc);
 }
 
+// A secret that can't be fetched leaves nothing to log in with: 28000, without reaching the base driver.
 TEST_F(SecretsManagerIntegrationTest, EnableSecretsManagerInvalidSecretID) {
+    conn_str = ConnectionStringBuilder(test_dsn, test_server, test_port)
+        .withDatabase(test_db)
+        .withAuthMode(auth_type)
+        .withSecretRegion(test_region)
+        .withSecretId("invalid-id")
+        .withClusterId("EnableSecretsManagerInvalidSecretID")
+        .getString();
+
+    SQLRETURN rc = ODBC_HELPER::DriverConnect(dbc, conn_str);
+    EXPECT_EQ(SQL_ERROR, rc);
+
+    // Check state
+    SQLTCHAR msg[SQL_MAX_MESSAGE_LENGTH] = {0}, state[6] = {0};
+    SQLINTEGER native_error = 0;
+    SQLSMALLINT stmt_length;
+    EXPECT_EQ(SQL_SUCCESS, SQLError(nullptr, dbc, nullptr, state, &native_error, msg, SQL_MAX_MESSAGE_LENGTH - 1, &stmt_length));
+    EXPECT_STREQ(SQL_ERR_INVALID_AUTHORIZATION, STRING_HELPER::SqltcharToAnsi(state));
+    EXPECT_NE(std::string::npos, std::string(STRING_HELPER::SqltcharToAnsi(msg)).find("Failed to obtain secrets"));
+}
+
+// REGION is not the secret's region: a secret ID that isn't an ARN needs SECRET_REGION.
+TEST_F(SecretsManagerIntegrationTest, EnableSecretsManagerUnknownSecretRegion) {
     conn_str = ConnectionStringBuilder(test_dsn, test_server, test_port)
         .withDatabase(test_db)
         .withAuthMode(auth_type)
         .withAuthRegion(test_region)
         .withSecretId("invalid-id")
-        .withClusterId("EnableSecretsManagerInvalidSecretID")
+        .withClusterId("EnableSecretsManagerUnknownSecretRegion")
         .getString();
 
     SQLRETURN rc = ODBC_HELPER::DriverConnect(dbc, conn_str);

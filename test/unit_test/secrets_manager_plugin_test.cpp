@@ -19,6 +19,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <aws/secretsmanager/SecretsManagerErrors.h>
+
 #include "../../driver/plugin/secrets_manager/secrets_manager_plugin.h"
 #include "../../driver/util/aws_sdk_helper.h"
 #include "../../driver/util/connection_string_keys.h"
@@ -58,6 +60,13 @@ Aws::SecretsManager::Model::GetSecretValueOutcome GetMockSecretValueOutcomeInval
 
 Aws::SecretsManager::Model::GetSecretValueOutcome GetMockSecretValueOutcomeMissingCredentials() {
     return GetMockSecretValueOutcome(TEST_SECRET_WITHOUT_CRED);
+}
+
+Aws::SecretsManager::Model::GetSecretValueOutcome GetMockSecretValueOutcomeNotFound() {
+    return Aws::SecretsManager::Model::GetSecretValueOutcome(Aws::SecretsManager::SecretsManagerError(
+        Aws::Client::AWSError<Aws::SecretsManager::SecretsManagerErrors>(
+            Aws::SecretsManager::SecretsManagerErrors::RESOURCE_NOT_FOUND, "ResourceNotFoundException",
+            "Secrets Manager can't find the specified secret.", false)));
 }
 
 class SecretsManagerPluginTest : public testing::Test {
@@ -212,6 +221,8 @@ TEST_F(SecretsManagerPluginTest, SecretIsInvalid) {
 
     EXPECT_EQ(SQL_ERROR, plugin->Connect(dbc_, nullptr, nullptr, 0, 0, SQL_DRIVER_NOPROMPT));
     EXPECT_EQ(0, plugin->GetSecretsCacheSize());
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("28000", dbc_->err->sqlstate);
 
     delete plugin;
 }
@@ -226,11 +237,36 @@ TEST_F(SecretsManagerPluginTest, SecretMissingCredentials) {
         GetSecretValue(testing::_))
         .Times(testing::Exactly(1))
         .WillRepeatedly(GetMockSecretValueOutcomeMissingCredentials);
+    // No user or password to log in with, so the base driver is never called
+    EXPECT_CALL(*mock_base_plugin_, Connect(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
+        .Times(0);
 
     SecretsManagerPlugin* plugin = new SecretsManagerPlugin(dbc_, mock_base_plugin_, mock_sm_client_);
 
     EXPECT_EQ(SQL_ERROR, plugin->Connect(dbc_, nullptr, nullptr, 0, 0, SQL_DRIVER_NOPROMPT));
     EXPECT_EQ(0, plugin->GetSecretsCacheSize());
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("28000", dbc_->err->sqlstate);
+
+    delete plugin;
+}
+
+TEST_F(SecretsManagerPluginTest, SecretFetchFails) {
+    dbc_->conn_attr.insert_or_assign(KEY_SECRET_ID, "arn:aws:secretsmanager:us-east-2:123456789012:secret:my_secret-abcdef");
+
+    EXPECT_CALL(*mock_sm_client_, GetSecretValue(testing::_))
+        .Times(testing::Exactly(1))
+        .WillRepeatedly(GetMockSecretValueOutcomeNotFound);
+    EXPECT_CALL(*mock_base_plugin_, Connect(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
+        .Times(0);
+
+    SecretsManagerPlugin* plugin = new SecretsManagerPlugin(dbc_, mock_base_plugin_, mock_sm_client_);
+
+    EXPECT_EQ(SQL_ERROR, plugin->Connect(dbc_, nullptr, nullptr, 0, 0, SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(0, plugin->GetSecretsCacheSize());
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("28000", dbc_->err->sqlstate);
+    EXPECT_NE(std::string::npos, dbc_->err->error_msg.find("can't find the specified secret"));
 
     delete plugin;
 }
