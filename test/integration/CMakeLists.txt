@@ -83,14 +83,16 @@ FetchContent_MakeAvailable(googletest)
 list(APPEND EXTERNAL_LIBRARIES gtest_main)
 
 # -- Toxiproxy C++ client --
-FetchContent_Declare(
-    toxiproxy
-    GIT_REPOSITORY https://github.com/Bit-Quill/toxiproxy-cpp
-    GIT_TAG main
-)
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-FetchContent_MakeAvailable(toxiproxy)
-list(APPEND EXTERNAL_LIBRARIES toxiproxy)
+if(BUILD_FAILOVER)
+    FetchContent_Declare(
+        toxiproxy
+        GIT_REPOSITORY https://github.com/Bit-Quill/toxiproxy-cpp
+        GIT_TAG main
+    )
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    FetchContent_MakeAvailable(toxiproxy)
+    list(APPEND EXTERNAL_LIBRARIES toxiproxy)
+endif()
 
 # -- ODBC --
 if(APPLE)

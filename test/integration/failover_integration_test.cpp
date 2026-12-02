@@ -47,7 +47,7 @@ protected:
         try {
             toxiproxy.CreateProxy(test_server, test_port);
         } catch (const std::exception& e) {
-            GTEST_SKIP() << "Toxiproxy setup failed: " << e.what();
+            GTEST_FAIL() << "Toxiproxy setup failed: " << e.what();
         }
 
         conn_str = ConnectionStringBuilder(test_dsn, "127.0.0.1", toxiproxy.ListenPort())
