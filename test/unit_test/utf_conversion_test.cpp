@@ -175,18 +175,18 @@ TEST_F(UtfConversionTest, Utf8TruncatedSequences) {
     EXPECT_EQ(Utf::Utf8ToUtf32("\xF0"), replacement);
     EXPECT_EQ(Utf::Utf8ToUtf32("\xF0\x9F"), replacement);
     EXPECT_EQ(Utf::Utf8ToUtf32("\xF0\x9F\x9A"), replacement);
-    EXPECT_EQ(Utf::Utf8ToUtf32("\xC3z"), U"�" U"z");
-    EXPECT_EQ(Utf::Utf8ToUtf32("\xE2\x82z"), U"�" U"z");
-    EXPECT_EQ(Utf::Utf8ToUtf32("\xF0\x9F\x9Az"), U"�" U"z");
+    EXPECT_EQ(Utf::Utf8ToUtf32("\xC3z"), U"\uFFFD" U"z");
+    EXPECT_EQ(Utf::Utf8ToUtf32("\xE2\x82z"), U"\uFFFD" U"z");
+    EXPECT_EQ(Utf::Utf8ToUtf32("\xF0\x9F\x9Az"), U"\uFFFD" U"z");
     // The byte that broke the sequence can itself start a new one
-    EXPECT_EQ(Utf::Utf8ToUtf32("\xE2\xC3\xA9"), U"�é");
-    EXPECT_EQ(Utf::Utf8ToUtf32("\xF0\xF0\x9F\x9A\x80"), U"�\U0001F680");
+    EXPECT_EQ(Utf::Utf8ToUtf32("\xE2\xC3\xA9"), U"\uFFFD\u00E9");
+    EXPECT_EQ(Utf::Utf8ToUtf32("\xF0\xF0\x9F\x9A\x80"), U"\uFFFD\U0001F680");
 }
 
 TEST_F(UtfConversionTest, Utf8ConsecutiveInvalidBytes) {
     EXPECT_EQ(Utf::Utf8ToUtf32("\x80\x80\x80"), std::u32string(3, Utf::REPLACEMENT_CHAR));
     EXPECT_EQ(Utf::Utf8ToUtf32("\xFF\xFE"), std::u32string(2, Utf::REPLACEMENT_CHAR));
-    EXPECT_EQ(Utf::Utf8ToUtf32("a\xFF" "b\xFF" "c"), U"a�" U"b�" U"c");
+    EXPECT_EQ(Utf::Utf8ToUtf32("a\xFF" "b\xFF" "c"), U"a\uFFFD" U"b\uFFFD" U"c");
 }
 
 // Every byte >= 0x80 on its own is malformed (a lone continuation, or a lead with nothing after it).
