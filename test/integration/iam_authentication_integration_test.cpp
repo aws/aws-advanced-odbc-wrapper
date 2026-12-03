@@ -161,7 +161,8 @@ TEST_F(IamAuthenticationIntegrationTest, WrongUser) {
     }
 }
 // Tests that the IAM connection will fail when provided an empty user.
-// Rejected by the wrapper's pre-validation (08001) before the base driver, regardless of dialect.
+// Rejected by the wrapper's pre-validation (28000) before the base driver, regardless of dialect. MySQL and MariaDB
+// also report a server-side login failure as 28000, so the message tells the two apart.
 TEST_F(IamAuthenticationIntegrationTest, EmptyUser) {
     conn_str = ConnectionStringBuilder(test_dsn, test_server, test_port)
         .withUID("")
@@ -182,5 +183,6 @@ TEST_F(IamAuthenticationIntegrationTest, EmptyUser) {
     SQLTCHAR msg[SQL_MAX_MESSAGE_LENGTH] = {0}, state[6] = {0};
     rc = SQLError(nullptr, dbc, nullptr, state, &native_err, msg, SQL_MAX_MESSAGE_LENGTH - 1, &stmt_length);
     EXPECT_EQ(SQL_SUCCESS, rc);
-    EXPECT_STREQ(SQL_ERR_UNABLE_TO_CONNECT, STRING_HELPER::SqltcharToAnsi(state));
+    EXPECT_STREQ(SQL_ERR_INVALID_AUTHORIZATION, STRING_HELPER::SqltcharToAnsi(state));
+    EXPECT_NE(std::string::npos, std::string(STRING_HELPER::SqltcharToAnsi(msg)).find("Missing required parameters: Username"));
 }

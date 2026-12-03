@@ -148,6 +148,16 @@ inline std::vector<uint16_t> ConvertUTF8ToUTF16(std::string input) {
     return ushort_vec;
 }
 
+// Not null terminated: one element per character
+inline std::vector<uint32_t> ConvertUTF8ToUTF32(const std::string& input) {
+    const icu::UnicodeString ustr = icu::UnicodeString::fromUTF8(
+        icu::StringPiece(input.c_str(), static_cast<int32_t>(input.length())));
+    std::vector<uint32_t> utf32(ustr.countChar32());
+    UErrorCode err = U_ZERO_ERROR;
+    ustr.toUTF32(reinterpret_cast<UChar32*>(utf32.data()), static_cast<int32_t>(utf32.size()), err);
+    return utf32;
+}
+
 // Assumes that the passed in vec is null terminated and was produced by ConvertUTF8ToUTF16
 inline int CopyUTF16StringToBuffer(uint16_t* buf, size_t buf_len, std::vector<uint16_t> vec) {
     const int32_t str_len = static_cast<int32_t>(vec.empty() ? 0 : vec.size() - 1);
