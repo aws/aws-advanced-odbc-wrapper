@@ -50,6 +50,7 @@
 #include "../common/odbc_helper.h"
 #include "../common/string_helper.h"
 #include "../common/test_utils.h"
+#include "../common/toxiproxy_helper.h"
 
 #include "../../driver/util/windows_headers.h"
 
@@ -61,6 +62,7 @@ static Aws::SDKOptions options;
 
 constexpr auto MAX_CONN_LENGTH = 4096;
 constexpr auto MAX_SQLSTATE_LENGTH = 6;
+constexpr auto MULTI_AZ_TOXIC_TIMEOUT_MS = 5000;
 
 class BaseFailoverIntegrationTest : public BaseConnectionTest {
 protected:
@@ -469,6 +471,26 @@ protected:
             rds_req.WithTargetDBInstanceIdentifier(target_instance_id);
         }
         auto outcome = client.FailoverDBCluster(rds_req);
+    }
+
+    static bool IsMultiAz() {
+        return test_dialect == "MULTI_AZ_MYSQL" || test_dialect == "MULTI_AZ_POSTGRESQL";
+    }
+
+    // Multi-AZ failovers are simulated by disabling connectivity to the instance for a period of time.
+    void CrashInstance(const ToxiproxyHelper& toxiproxy, const Aws::RDS::RDSClient& client) {
+        if (IsMultiAz()) {
+            toxiproxy.DisableConnectivity(MULTI_AZ_TOXIC_TIMEOUT_MS);
+        } else {
+            FailoverClusterWaitDesiredWriter(client, cluster_id, writer_id, target_writer_id);
+        }
+    }
+
+    // Restores the instance after a simulated outage.
+    static void RestoreInstance(const ToxiproxyHelper& toxiproxy) {
+        if (IsMultiAz()) {
+            toxiproxy.EnableConnectivity();
+        }
     }
 
     static Aws::String GetRandomDbReaderId(std::vector<std::string> readers) {

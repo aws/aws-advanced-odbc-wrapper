@@ -49,6 +49,9 @@ env:
   MYSQL_ODBC_MACOS_TARGZ_SHA256: '50e185aef779cb4af8a11df19b8a0bbb57fd4a19268fc1f752e331a0e51fa730'
   MYSQL_ODBC_LINUX_DEB_SHA256: '8811633c5424aadbd8d461eec1ab2f6754cc627931b9a38be1890ed2a026caf0'
 
+  # Used for simulating multi-AZ failovers in  integration tests.
+  TOXIPROXY_VERSION: '2.13.0'
+
 concurrency:
   group: integration-test-${{ github.ref }}
   cancel-in-progress: true
@@ -302,6 +305,16 @@ jobs:
         if: ${{steps.cache-aws-sdk.outputs.cache-hit != 'true'}}
         run: |
           ./scripts/compile_aws_sdk_win.ps1 ${{env.BUILD_CONFIG}}
+      - name: Install toxiproxy
+        if: matrix.multi_az_cluster == true
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Shopify/toxiproxy/releases/download/v$($env:TOXIPROXY_VERSION)/toxiproxy-server-windows-amd64.exe" -OutFile toxiproxy-server.exe
+      - name: Run toxiproxy server
+        if: matrix.multi_az_cluster == true
+        shell: pwsh
+        run: |
+          Start-Process -FilePath .\toxiproxy-server.exe -WindowStyle Hidden
       - name: Setup Dotnet for WiX
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
       - name: Install WiX
@@ -678,6 +691,11 @@ jobs:
         shell: pwsh
         run: |
           echo "TEMP=$env:TEMP" >> $env:GITHUB_OUTPUT
+      - name: Close toxiproxy server
+        if: always() && matrix.multi_az_cluster == true
+        shell: pwsh
+        run: |
+          Stop-Process -Name toxiproxy-server -ErrorAction SilentlyContinue
       - name: Archive log results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -748,6 +766,18 @@ jobs:
         run: |
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           ./scripts/compile_aws_sdk_unix.sh ${{env.BUILD_CONFIG}}
+      - name: Install toxiproxy
+        if: matrix.env.multi_az_cluster == true
+        shell: bash
+        run: |
+          ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
+          curl --fail -L -o toxiproxy-server "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-darwin-${ARCH}"
+          chmod +x toxiproxy-server
+      - name: Run toxiproxy server
+        if: matrix.env.multi_az_cluster == true
+        shell: bash
+        run: |
+          ./toxiproxy-server &
       - name: Build aws-advanced-odbc-wrapper
         run: |
           cmake -S . -B build -DBUILD_UNICODE=ON -DBUILD_ANSI=ON -DBUILD_UNIT_TEST=OFF -DCMAKE_BUILD_TYPE=${{env.BUILD_CONFIG}}
@@ -1030,6 +1060,11 @@ jobs:
             --region "${{ secrets.AWS_DEFAULT_REGION }}" \
             --secrets-arn "${{ env.AURORA_CLUSTER_SECRETS_ARN }}" \
             $EXTRA_ARGS
+      - name: Close toxiproxy server
+        if: always() && matrix.env.multi_az_cluster == true
+        shell: bash
+        run: |
+          pkill toxiproxy-server || true
       - name: Archive log results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -1084,6 +1119,17 @@ jobs:
         if: ${{steps.cache-aws-sdk.outputs.cache-hit != 'true'}}
         run: |
           ./scripts/compile_aws_sdk_unix.sh ${{env.BUILD_CONFIG}}
+      - name: Install toxiproxy
+        if: matrix.multi_az_cluster == true
+        shell: bash
+        run: |
+          curl --fail -L -o toxiproxy-server "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-linux-amd64"
+          chmod +x toxiproxy-server
+      - name: Run toxiproxy server
+        if: matrix.multi_az_cluster == true
+        shell: bash
+        run: |
+          ./toxiproxy-server &
       - name: Build aws-advanced-odbc-wrapper
         run: |
           cmake -S . -B build -DBUILD_UNICODE=ON -DBUILD_ANSI=ON -DBUILD_UNIT_TEST=OFF -DCMAKE_BUILD_TYPE=${{env.BUILD_CONFIG}}
@@ -1351,6 +1397,11 @@ jobs:
             --region "${{ secrets.AWS_DEFAULT_REGION }}" \
             --secrets-arn "${{ env.AURORA_CLUSTER_SECRETS_ARN }}" \
             $EXTRA_ARGS
+      - name: Close toxiproxy server
+        if: always() && matrix.multi_az_cluster == true
+        shell: bash
+        run: |
+          pkill toxiproxy-server || true
       - name: Archive log results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

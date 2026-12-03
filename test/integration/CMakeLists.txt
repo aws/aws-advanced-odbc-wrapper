@@ -46,6 +46,8 @@ if(BUILD_FAILOVER)
     list(APPEND TEST_SUITE
         ${CMAKE_CURRENT_SOURCE_DIR}/iam_authentication_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/secrets_manager_integration_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../common/toxiproxy_helper.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../common/toxiproxy_helper.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/base_failover_integration_test.h
         ${CMAKE_CURRENT_SOURCE_DIR}/aurora_initial_connection_strategy_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_integration_test.cpp
@@ -79,6 +81,19 @@ FetchContent_Declare(
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 list(APPEND EXTERNAL_LIBRARIES gtest_main)
+
+# -- Toxiproxy C++ client --
+# Toxiproxy itself is not used in blue green integration tests, but the toxiproxy client is still needed to compile the tests.
+if(BUILD_FAILOVER OR BUILD_BLUE_GREEN)
+    FetchContent_Declare(
+        toxiproxy
+        GIT_REPOSITORY https://github.com/Bit-Quill/toxiproxy-cpp
+        GIT_TAG main
+    )
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    FetchContent_MakeAvailable(toxiproxy)
+    list(APPEND EXTERNAL_LIBRARIES toxiproxy)
+endif()
 
 # -- ODBC --
 if(APPLE)
