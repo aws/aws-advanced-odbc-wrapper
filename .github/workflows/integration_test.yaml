@@ -49,6 +49,9 @@ env:
   MYSQL_ODBC_MACOS_TARGZ_SHA256: '50e185aef779cb4af8a11df19b8a0bbb57fd4a19268fc1f752e331a0e51fa730'
   MYSQL_ODBC_LINUX_DEB_SHA256: '8811633c5424aadbd8d461eec1ab2f6754cc627931b9a38be1890ed2a026caf0'
 
+  # Used for simulating multi-AZ failovers in  integration tests.
+  TOXIPROXY_VERSION: '2.13.0'
+
 concurrency:
   group: integration-test-${{ github.ref }}
   cancel-in-progress: true
@@ -306,8 +309,7 @@ jobs:
         if: matrix.multi_az_cluster == true
         shell: pwsh
         run: |
-          $version = "2.13.0"
-          Invoke-WebRequest -Uri "https://github.com/Shopify/toxiproxy/releases/download/v$version/toxiproxy-server-windows-amd64.exe" -OutFile toxiproxy-server.exe
+          Invoke-WebRequest -Uri "https://github.com/Shopify/toxiproxy/releases/download/v$($env:TOXIPROXY_VERSION)/toxiproxy-server-windows-amd64.exe" -OutFile toxiproxy-server.exe
       - name: Run toxiproxy server
         if: matrix.multi_az_cluster == true
         shell: pwsh
@@ -768,7 +770,6 @@ jobs:
         if: matrix.env.multi_az_cluster == true
         shell: bash
         run: |
-          TOXIPROXY_VERSION=2.13.0
           ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
           curl --fail -L -o toxiproxy-server "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-darwin-${ARCH}"
           chmod +x toxiproxy-server
@@ -1122,7 +1123,6 @@ jobs:
         if: matrix.multi_az_cluster == true
         shell: bash
         run: |
-          TOXIPROXY_VERSION=2.13.0
           curl --fail -L -o toxiproxy-server "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-linux-amd64"
           chmod +x toxiproxy-server
       - name: Run toxiproxy server

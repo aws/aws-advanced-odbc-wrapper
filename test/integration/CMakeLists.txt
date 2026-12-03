@@ -83,7 +83,8 @@ FetchContent_MakeAvailable(googletest)
 list(APPEND EXTERNAL_LIBRARIES gtest_main)
 
 # -- Toxiproxy C++ client --
-if(BUILD_FAILOVER)
+# Toxiproxy itself is not used in blue green integration tests, but the toxiproxy client is still needed to compile the tests.
+if(BUILD_FAILOVER OR BUILD_BLUE_GREEN)
     FetchContent_Declare(
         toxiproxy
         GIT_REPOSITORY https://github.com/Bit-Quill/toxiproxy-cpp
