@@ -194,6 +194,26 @@ namespace {
         return in_length >= 0 ? std::string(chars, strnlen(chars, static_cast<size_t>(in_length))) : std::string(chars);
     }
 #endif
+
+    // Puts back the connection attributes an Aurora DSQL connect started from (RDS_InitializeConnection's copy): a
+    // reused handle parses its next connection string into the same map, where a value the connect derived (SERVER
+    // from SERVERNAME, UID from USERNAME or its default) would beat the one the application gives then. PWD stays as
+    // the connect left it, with its mark to be sent in braces: RDS_AUTH_TYPE=DSQL erases PWD after the connect, and the
+    // copy would bring the application's back.
+    void RestoreConnAttr(DBC* dbc, std::optional<std::map<std::string, std::string>>& conn_attr_as_set)
+    {
+        if (!conn_attr_as_set) {
+            return;
+        }
+        const bool password_literal = ConnectionStringHelper::IsLiteralKey(dbc->conn_attr, KEY_DB_PASSWORD);
+        auto password = dbc->conn_attr.extract(KEY_DB_PASSWORD);
+        dbc->conn_attr = std::move(*conn_attr_as_set);
+        dbc->conn_attr.erase(KEY_DB_PASSWORD);
+        if (!password.empty()) {
+            dbc->conn_attr.insert(std::move(password));
+        }
+        ConnectionStringHelper::SetLiteralKey(dbc->conn_attr, KEY_DB_PASSWORD, password_literal);
+    }
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -1072,10 +1092,12 @@ SQLRETURN RDS_SQLConnect(
 
     dbc->allow_interactive_auth = MapUtils::GetBooleanValue(dbc->conn_attr, KEY_SSO_ALLOW_INTERACTIVE, false);
 
+    std::optional<std::map<std::string, std::string>> conn_attr_as_set;
     // Connect if initialization successful
-    if (SQL_SUCCEEDED(RDS_InitializeConnection(dbc, conn_str_utf8))) {
+    if (SQL_SUCCEEDED(RDS_InitializeConnection(dbc, conn_str_utf8, &conn_attr_as_set))) {
         ret = dbc->plugin_head->Connect(ConnectionHandle, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
     }
+    RestoreConnAttr(dbc, conn_attr_as_set);
 
     return WarnDeprecatedConnAttributes(dbc, ret);
 }
@@ -1260,7 +1282,8 @@ SQLRETURN RDS_SQLDriverConnect(
 
     dbc->allow_interactive_auth = (DriverCompletion != SQL_DRIVER_NOPROMPT) || MapUtils::GetBooleanValue(dbc->conn_attr, KEY_SSO_ALLOW_INTERACTIVE, false);
 
-    ret = RDS_InitializeConnection(dbc, conn_str_utf8);
+    std::optional<std::map<std::string, std::string>> conn_attr_as_set;
+    ret = RDS_InitializeConnection(dbc, conn_str_utf8, &conn_attr_as_set);
     // Connect if initialization successful
     if (SQL_SUCCEEDED(ret)) {
         // Pass SQL_DRIVER_NOPROMPT to base driver, otherwise base driver may show its own dialog box when it's not needed.
@@ -1270,6 +1293,7 @@ SQLRETURN RDS_SQLDriverConnect(
     if (SQL_SUCCEEDED(ret)) {
         dbc->plugin_service->SetCurrentHostInfo(dbc->plugin_service->GetHostListProvider()->GetConnectionInfo(dbc));
     }
+    RestoreConnAttr(dbc, conn_attr_as_set);
 
     ret = WarnDeprecatedConnAttributes(dbc, ret);
 
@@ -3018,7 +3042,8 @@ SQLRETURN RDS_SQLTables(
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
 
-SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
+SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str,
+    std::optional<std::map<std::string, std::string>>* conn_attr_as_set)
 {
     ENV* env = dbc->env;
 
@@ -3052,6 +3077,11 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
         return SQL_ERROR;
     }
 
+    // From here an Aurora DSQL connect changes conn_attr for itself only (the cluster ID expansion, the plugins'
+    // defaults); the caller puts this copy back once it ends.
+    if (conn_attr_as_set && DsqlConnectionValidator::IsDsqlTarget(dbc->conn_attr)) {
+        *conn_attr_as_set = dbc->conn_attr;
+    }
     // Before the base driver is loaded, so a rejected first connect creates no plugin service or chain.
     if (!DsqlConnectionValidator::CheckSettings(dbc)) {
         return SQL_ERROR;
