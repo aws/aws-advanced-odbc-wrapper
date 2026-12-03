@@ -41,6 +41,7 @@
 
 #include "../../driver/dialect/dialect_aurora_dsql.h"
 #include "../../driver/driver.h"
+#include "../../driver/odbcapi_rds_helper.h"
 #include "../../driver/plugin/dsql/dsql_auth_plugin.h"
 #include "../../driver/plugin/dsql/dsql_compatibility_plugin.h"
 #include "../../driver/plugin/dsql/dsql_plugin_helper.h"
@@ -49,6 +50,7 @@
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/logger_wrapper.h"
 #include "../../driver/util/rds_lib_loader.h"
+#include "../../driver/util/rds_strings.h"
 
 #ifndef AWS_PROFILE_TEST_RESOURCES_DIR
     #error "AWS_PROFILE_TEST_RESOURCES_DIR must be defined by the build"
@@ -197,6 +199,81 @@ TEST_F(DsqlAuthPluginTest, Connect_Dsql_ErasesThePasswordAfterTheConnect) {
         testing::Mock::VerifyAndClearExpectations(mock_base_plugin_.get());
     }
 }
+
+namespace {
+    const std::string BASE_DRIVER_PATH = "/nonexistent/dsql-auth-plugin-test/libbase.so";
+
+    // A connection string as the application passes it.
+    std::vector<SQLTCHAR> AppString(const std::string& text) {
+#ifdef UNICODE
+        const std::vector<uint16_t> utf16 = ConvertUTF8ToUTF16(text);
+        return {utf16.begin(), utf16.end()};
+#else
+        std::vector<SQLTCHAR> out(text.begin(), text.end());
+        out.push_back(0);
+        return out;
+#endif
+    }
+}  // namespace
+
+// SQLDriverConnect on dbc_, over an environment that holds a loader for the base driver's path, which loads nothing,
+// and a base environment handle.
+class DsqlAuthPluginDriverConnectTest : public DsqlAuthPluginTest {
+protected:
+    ENV env_;
+    int base_env_stand_in_ = 0;
+
+    void SetUp() override {
+        DsqlAuthPluginTest::SetUp();
+        env_.driver_lib_loader = std::make_shared<RdsLibLoader>(BASE_DRIVER_PATH);
+        env_.wrapped_env = static_cast<SQLHENV>(&base_env_stand_in_);
+        dbc_->env = &env_;
+        dbc_->conn_attr.clear();
+    }
+
+    SQLRETURN DriverConnect(const std::string& settings) {
+        std::vector<SQLTCHAR> in = AppString("DRIVER={AWS Advanced ODBC Wrapper};BASE_DRIVER=" + BASE_DRIVER_PATH + ";"
+                                             + settings);
+        return RDS_SQLDriverConnect(dbc_, nullptr, in.data(), SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+    }
+};
+
+// On Unix the test DSNs come from resources/odbc.ini through ODBCSYSINI. Windows DSNs live in the registry.
+#ifndef _WIN32
+// A reused handle parses the next connection string into the same conn_attr, and a DSN fills only the keys that aren't
+// set. The UID a connect derived (its default here) doesn't stay there, whether the connect succeeds or fails, so the
+// next connect gets the DSN's user.
+TEST_F(DsqlAuthPluginDriverConnectTest, ReusedHandle_NextConnectGetsTheDsnsUser) {
+    const ScopedEnvVars env({{"ODBCSYSINI", std::string(AWS_PROFILE_TEST_RESOURCES_DIR)}});
+    DsqlAuthPlugin plugin(dbc_, mock_base_plugin_, mock_auth_provider_);
+    dbc_->plugin_head = &plugin;
+    EXPECT_CALL(*mock_auth_provider_, GetToken(testing::_, testing::_, testing::_, testing::_,
+        testing::_, testing::_))
+        .WillRepeatedly(testing::Return(FRESH_TOKEN));
+    const std::vector<SQLRETURN> results = {SQL_SUCCESS, SQL_SUCCESS, SQL_ERROR, SQL_SUCCESS};
+    std::vector<std::string> users;  // the UID the base plugin got
+    // The mock leaves the handle disconnected, as SQLDisconnect does.
+    EXPECT_CALL(*mock_base_plugin_, Connect(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
+        .Times(4)
+        .WillRepeatedly(testing::Invoke([this, &users, &results](SQLHDBC, SQLHWND, SQLTCHAR*, SQLSMALLINT,
+                                                                 SQLSMALLINT*, SQLUSMALLINT) {
+            users.push_back(dbc_->conn_attr.at(KEY_DB_USERNAME));
+            return results.at(users.size() - 1);
+        }));
+
+    for (const SQLRETURN first : {SQL_SUCCESS, SQL_ERROR}) {
+        dbc_->conn_attr.clear();
+        EXPECT_EQ(first, DriverConnect("RDS_AUTH_TYPE=DSQL;SERVERNAME=" + DSQL_HOST + ";PWD={unused}"));
+        if (first == SQL_SUCCESS) {
+            EXPECT_FALSE(dbc_->conn_attr.contains(KEY_DB_PASSWORD));  // erased by the plugin, and not put back
+            EXPECT_FALSE(ConnectionStringHelper::IsLiteralKey(dbc_->conn_attr, KEY_DB_PASSWORD));
+        }
+        EXPECT_EQ(SQL_SUCCESS, DriverConnect("DSN=dsn-with-uid;RDS_AUTH_TYPE=DSQL;SERVERNAME=" + DSQL_HOST))
+            << (dbc_->err ? dbc_->err->error_msg : "");
+    }
+    EXPECT_EQ((std::vector<std::string>{"admin", "app_user", "admin", "app_user"}), users);
+}
+#endif  // _WIN32
 
 TEST_F(DsqlAuthPluginTest, Connect_RegionKeyOverridesHost) {
     dbc_->conn_attr.insert_or_assign(KEY_REGION, "eu-west-1");
