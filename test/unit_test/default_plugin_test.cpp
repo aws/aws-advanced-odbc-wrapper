@@ -19,12 +19,15 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../../driver/driver.h"
 #include "../../driver/error.h"
 #include "../../driver/host_list_providers/host_list_provider.h"
 #include "../../driver/odbcapi_rds_helper.h"
+#include "../../driver/plugin/base_plugin.h"
+#include "../../driver/plugin/default_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
@@ -282,3 +285,33 @@ TEST_F(DefaultPluginTest, DriverConnect_FourByteApp_OneCharacterBufferIsTerminat
     EXPECT_EQ(0U, out);
 }
 #endif
+
+namespace {
+    const std::string INSTANCE_HOST = "instance-1.example.com";
+
+    // Moves the connection to another host during the connect, as the failover plugin does.
+    class HostChangingPlugin : public BasePlugin {
+    public:
+        HostChangingPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin)
+            : BasePlugin(dbc, std::move(next_plugin)) {}
+
+        SQLRETURN Connect(SQLHDBC ConnectionHandle, SQLHWND WindowHandle, SQLTCHAR* OutConnectionString,
+                          SQLSMALLINT BufferLength, SQLSMALLINT* StringLengthPtr,
+                          SQLUSMALLINT DriverCompletion) override {
+            static_cast<DBC*>(ConnectionHandle)->conn_attr.insert_or_assign(KEY_SERVER, INSTANCE_HOST);
+            return ConnectNext(ConnectionHandle, WindowHandle, OutConnectionString, BufferLength, StringLengthPtr,
+                               DriverCompletion);
+        }
+    };
+}  // namespace
+
+// On another database, what the chain writes into the connection attributes during the connect stays there.
+TEST_F(DefaultPluginTest, DriverConnect_OtherDatabase_KeepsWhatTheChainWrote) {
+    DBC& dbc = NewHandle();
+    const auto chain = std::make_shared<HostChangingPlugin>(&dbc, std::make_shared<DefaultPlugin>(&dbc));
+    dbc.plugin_head = chain.get();
+    std::vector<SQLTCHAR> in = AppString(CONN_STR);
+    ASSERT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, in.data(), SQL_NTS, nullptr, 0, nullptr,
+                                                SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(INSTANCE_HOST, dbc.conn_attr.at(KEY_SERVER));
+}
