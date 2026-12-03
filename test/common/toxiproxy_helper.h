@@ -32,8 +32,9 @@ public:
     // Throws std::exception if the Toxiproxy server is unreachable or rejects the request.
     void CreateProxy(const std::string& upstream_host, int upstream_port);
 
-    // Disables connectivity by setting a timeout to simulate a network outage.
-    void DisableConnectivity(int duration_ms) const;
+    // Disables connectivity by adding timeout toxics to simulate a network outage.
+    // timeout_ms is the time until Toxiproxy closes the connection, in milliseconds.
+    void DisableConnectivity(int timeout_ms) const;
 
     void EnableConnectivity() const;
 

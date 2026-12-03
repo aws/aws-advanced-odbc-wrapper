@@ -44,13 +44,13 @@ void ToxiproxyHelper::CreateProxy(const std::string& upstream_host, const int up
     proxy_ = api_client_->get_proxy(PROXY_NAME);
 }
 
-void ToxiproxyHelper::DisableConnectivity(const int duration_ms) const {
+void ToxiproxyHelper::DisableConnectivity(const int timeout_ms) const {
     if (proxy_) {
         const auto toxics = proxy_->get_toxics();
 
         if (toxics) {
-            toxics->timeout(DOWNSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::DOWNSTREAM, duration_ms);
-            toxics->timeout(UPSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::UPSTREAM, duration_ms);
+            toxics->timeout(DOWNSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::DOWNSTREAM, timeout_ms);
+            toxics->timeout(UPSTREAM_TOXIC, TOXIPROXY::TOXIC_DIRECTION::UPSTREAM, timeout_ms);
         }
     }
 }

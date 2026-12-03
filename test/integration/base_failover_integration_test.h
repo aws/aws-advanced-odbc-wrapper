@@ -62,7 +62,7 @@ static Aws::SDKOptions options;
 
 constexpr auto MAX_CONN_LENGTH = 4096;
 constexpr auto MAX_SQLSTATE_LENGTH = 6;
-constexpr auto MULTI_AZ_OUTAGE_MS = 60000;
+constexpr auto MULTI_AZ_TOXIC_TIMEOUT_MS = 5000;
 
 class BaseFailoverIntegrationTest : public BaseConnectionTest {
 protected:
@@ -480,7 +480,7 @@ protected:
     // Multi-AZ failovers are simulated by disabling connectivity to the instance for a period of time.
     void CrashInstance(const ToxiproxyHelper& toxiproxy, const Aws::RDS::RDSClient& client) {
         if (IsMultiAz()) {
-            toxiproxy.DisableConnectivity(MULTI_AZ_OUTAGE_MS);
+            toxiproxy.DisableConnectivity(MULTI_AZ_TOXIC_TIMEOUT_MS);
         } else {
             FailoverClusterWaitDesiredWriter(client, cluster_id, writer_id, target_writer_id);
         }
