@@ -30,6 +30,8 @@ namespace {
     std::map<SQLHANDLE, SQLRETURN> g_end_tran_results;
     // The handles SQLEndTran got, in order.
     std::vector<SQLHANDLE> g_end_tran_handles;
+    // What SQLSetConnectAttr returns
+    SQLRETURN g_set_connect_attr_result = SQL_SUCCESS;
 
     SQLRETURN FakeEndTran(SQLSMALLINT /*handle_type*/, SQLHANDLE handle, SQLSMALLINT /*completion_type*/) {
         g_end_tran_handles.push_back(handle);
@@ -39,7 +41,7 @@ namespace {
 
     SQLRETURN FakeSetConnectAttr(SQLHDBC /*connection_handle*/, SQLINTEGER /*attribute*/, SQLPOINTER /*value*/,
                                  SQLINTEGER /*string_length*/) {
-        return SQL_SUCCESS;
+        return g_set_connect_attr_result;
     }
 
     class FakeBaseDriver : public RdsLibLoader {
@@ -70,6 +72,7 @@ protected:
     void SetUp() override {
         g_end_tran_results.clear();
         g_end_tran_handles.clear();
+        g_set_connect_attr_result = SQL_SUCCESS;
         env_.driver_lib_loader = base_driver_;
         env_.wrapped_env = static_cast<SQLHENV>(&base_env_);
         Connect(dbc_, base_dbc_);
@@ -99,6 +102,16 @@ TEST_F(TransactionTrackingTest, AutocommitSetOnAgain_KeepsABeginTransactionOpen)
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT,
                                                  reinterpret_cast<SQLPOINTER>(SQL_AUTOCOMMIT_ON), 0));
     EXPECT_EQ(TRANSACTION_CLOSED, dbc_.transaction_status);
+}
+
+// An autocommit switch the base driver refuses changes neither the tracking nor what the next connect applies.
+TEST_F(TransactionTrackingTest, AutocommitSwitchRefused_ChangesNothing) {
+    g_set_connect_attr_result = SQL_ERROR;
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_AUTOCOMMIT,
+                                               reinterpret_cast<SQLPOINTER>(SQL_AUTOCOMMIT_OFF), 0));
+    EXPECT_TRUE(dbc_.auto_commit);
+    EXPECT_EQ(TRANSACTION_CLOSED, dbc_.transaction_status);
+    EXPECT_FALSE(dbc_.attr_map.contains(SQL_ATTR_AUTOCOMMIT));
 }
 
 // A connection's failed commit is the result, although the later connection and the base environment succeed. Every
