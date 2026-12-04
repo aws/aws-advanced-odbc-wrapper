@@ -14,6 +14,8 @@
 
 #include "sql_query_analyzer.h"
 
+#include <algorithm>
+#include <optional>
 #include <string_view>
 
 #include "rds_strings.h"
@@ -74,6 +76,45 @@ std::string CollapseSpaces(const std::string& text)
         }
     }
     return out;
+}
+
+std::string_view SkipWhitespace(const std::string_view text)
+{
+    return text.substr(std::min(text.find_first_not_of(WHITESPACE), text.size()));
+}
+
+// The text after SET AUTOCOMMIT when an upper-cased statement starts with it, after any comments; nullopt when it
+// doesn't, as for a column such as AUTOCOMMIT_MODE or the words inside a literal.
+std::optional<std::string_view> AfterSetAutoCommit(std::string_view statement)
+{
+    constexpr std::string_view SET_AUTOCOMMIT = "SET AUTOCOMMIT";
+    while (true) {
+        statement = SkipWhitespace(statement);
+        if (statement.starts_with("/*")) {
+            const size_t close = statement.find("*/", 2);
+            if (close == std::string_view::npos) {
+                return std::nullopt;
+            }
+            statement.remove_prefix(close + 2);
+        } else if (statement.starts_with("--") || statement.starts_with('#')) {
+            const size_t line_end = statement.find('\n');
+            if (line_end == std::string_view::npos) {
+                return std::nullopt;
+            }
+            statement.remove_prefix(line_end + 1);
+        } else {
+            break;
+        }
+    }
+    if (!statement.starts_with(SET_AUTOCOMMIT)) {
+        return std::nullopt;
+    }
+    statement.remove_prefix(SET_AUTOCOMMIT.size());
+    if (!statement.empty() && statement.front() != '=' && !statement.starts_with(":=")
+        && !IsWhitespace(statement.front())) {
+        return std::nullopt;
+    }
+    return statement;
 }
 } // namespace
 
@@ -153,44 +194,44 @@ bool SqlQueryAnalyzer::IsStatementClosingTransaction(const std::string &statemen
 
 bool SqlQueryAnalyzer::IsStatementSettingAutoCommit(const std::string &statement)
 {
-    const std::string first_statement = GetFirstSqlStatement(statement);
-    return std::string::npos != first_statement.find("SET AUTOCOMMIT");
+    return AfterSetAutoCommit(GetFirstSqlStatement(statement)).has_value();
 }
 
 bool SqlQueryAnalyzer::DoesSwitchAutoCommitFalseTrue(DBC* dbc, const std::string &statement)
 {
     const bool last_auto_commit = dbc->auto_commit;
-    const bool new_auto_commit = IsStatementSettingAutoCommit(statement)
-        ? GetAutoCommitValueFromSqlStatement(statement) : false;
+    const bool new_auto_commit = GetAutoCommitValueFromSqlStatement(statement).value_or(false);
     return !last_auto_commit && new_auto_commit;
 }
 
-bool SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement(const std::string &statement)
+std::optional<bool> SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement(const std::string &statement)
 {
-    std::string first_statement = GetFirstSqlStatement(statement);
-    size_t separator_index = first_statement.find('=');
-    size_t value_index;
-    if (std::string::npos != separator_index) {
-        value_index = separator_index + 1;
+    const std::string first_statement = GetFirstSqlStatement(statement);
+    const std::optional<std::string_view> after = AfterSetAutoCommit(first_statement);
+    if (!after) {
+        return std::nullopt;
+    }
+    std::string_view value = SkipWhitespace(*after);
+    if (value.starts_with('=')) {
+        value.remove_prefix(1);
+    } else if (value.starts_with(":=") || (value.starts_with("TO") && value.size() > 2 && IsWhitespace(value[2]))) {
+        value.remove_prefix(2);
     } else {
-        separator_index = first_statement.find(" TO ");
-        if (std::string::npos == separator_index) {
-            return false;
-        }
-        value_index = separator_index + 1;
+        return std::nullopt;
     }
-
-    first_statement = first_statement.substr(value_index);
-    separator_index = first_statement.find(';');
-    if (std::string::npos != separator_index) {
-        first_statement = first_statement.substr(separator_index);
+    value = SkipWhitespace(value);
+    // One word of letters, digits and _, quoted or not. Any other value, such as DEFAULT or a variable, is unknown.
+    value = value.substr(0, value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'\""));
+    if (value.size() >= 2 && (value.front() == '\'' || value.front() == '"') && value.back() == value.front()) {
+        value = value.substr(1, value.size() - 2);
     }
-
-    first_statement = TrimStr(first_statement);
-    return
-        std::string::npos != first_statement.find("TRUE")
-        || std::string::npos != first_statement.find('1')
-        || std::string::npos != first_statement.find("ON");
+    if (value == "1" || value == "ON" || value == "TRUE") {
+        return true;
+    }
+    if (value == "0" || value == "OFF" || value == "FALSE") {
+        return false;
+    }
+    return std::nullopt;
 }
 
 std::optional<bool> SqlQueryAnalyzer::DoesSetReadOnly(const std::string &statement, std::shared_ptr<Dialect> dialect)

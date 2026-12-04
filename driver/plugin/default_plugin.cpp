@@ -234,8 +234,9 @@ SQLRETURN DefaultPlugin::Execute(
             dbc->transaction_status = TRANSACTION_CLOSED;
         }
 
-        if (SqlQueryAnalyzer::IsStatementSettingAutoCommit(query)) {
-            dbc->auto_commit = SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement(query);
+        // A value it can't read, such as DEFAULT or a variable, leaves autocommit and its tracking as they were
+        if (const std::optional<bool> auto_commit = SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement(query)) {
+            dbc->auto_commit = *auto_commit;
             RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
                 dbc->wrapped_dbc, SQL_ATTR_AUTOCOMMIT, reinterpret_cast<SQLPOINTER>(dbc->auto_commit), 0
             );
