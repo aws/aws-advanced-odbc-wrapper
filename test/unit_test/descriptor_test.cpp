@@ -59,6 +59,8 @@ namespace {
         std::vector<std::pair<SQLINTEGER, SQLPOINTER>> desc_sets;  // SQLSetStmtAttr's ARD and APD values
         std::vector<SQLHDESC> bound;  // the descriptor each SQLBindCol and SQLBindParameter wrote to
         bool fail_desc_allocs = false;
+        // The base driver's frees of descriptors ("desc") and its disconnects ("disconnect"), in order.
+        std::vector<std::string> order;
         int desc_frees = 0;
     };
     std::unique_ptr<FakeDescBaseDriver> desc_base_driver;
@@ -91,6 +93,7 @@ namespace {
     SQLRETURN FakeFreeHandle(SQLSMALLINT type, SQLHANDLE handle) {
         if (type == SQL_HANDLE_DESC) {
             ++desc_base_driver->desc_frees;
+            desc_base_driver->order.emplace_back("desc");
             desc_base_driver->descs.erase(handle);
         } else if (type == SQL_HANDLE_STMT && desc_base_driver->stmts.contains(handle)) {
             for (const auto& [attribute, desc] : desc_base_driver->stmts[handle].implicit) {
@@ -102,6 +105,7 @@ namespace {
     }
 
     SQLRETURN FakeDisconnect(SQLHDBC /*dbc*/) {
+        desc_base_driver->order.emplace_back("disconnect");
         return SQL_SUCCESS;
     }
 
@@ -595,4 +599,15 @@ TEST_F(DescriptorTest, AllocHandleAddsToTheListsUnderTheConnectionsLock) {
         EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(type, handle));
     }
     Disconnect(dbc);
+}
+
+// A descriptor the app leaves for the disconnect to free loses its base descriptor before the base disconnect, and
+// only then. psqlODBC before 18.00.0002 frees it in its disconnect, and freeing the connection freed it again.
+TEST_F(DescriptorTest, DisconnectFreesTheAppsDescriptorsBeforeTheBaseDisconnect) {
+    DBC* dbc = Connect(&base_dbc_);
+    AllocDesc(dbc);
+
+    Disconnect(dbc);
+
+    EXPECT_EQ((std::vector<std::string>{"desc", "disconnect"}), desc_base_driver->order);
 }
