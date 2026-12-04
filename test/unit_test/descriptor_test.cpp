@@ -734,4 +734,55 @@ TEST_F(DescriptorTest, WideCharacterBindingIsRefusedWhileMultiRowUseIsSet) {
         Disconnect(dbc);
     }
 }
+
+// When the widths differ, a SQL_C_WCHAR binding's copy is one per statement record, so only the statement's implicit
+// ARD or APD may point at it: on an explicit one (which other statements can use, and which outlives the statement)
+// the binding is SQL_ERROR with HYC00 and doesn't reach the base driver. A binding without a copy stays fine.
+TEST_F(DescriptorTest, WideCharacterBindingOnAnExplicitDescriptorIsRefused) {
+    env_.use_4_bytes_user_app = true;
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC desc = AllocDesc(dbc);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, desc, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_PARAM_DESC, desc, SQL_IS_POINTER));
+
+    EXPECT_EQ(SQL_ERROR, BindTextColumn(stmt));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+    EXPECT_EQ(SQL_ERROR, BindTextParameter(stmt));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+    EXPECT_TRUE(desc_base_driver->bound.empty());
+    EXPECT_EQ(SQL_SUCCESS, BindColumn(stmt));
+    EXPECT_EQ(SQL_SUCCESS, BindParameter(stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, desc));
+    Disconnect(dbc);
+}
+
+// The other way round: while the statement has copies in its implicit ARD or APD, setting an explicit one of that kind,
+// or SQLCopyDesc from it (which would point the target at the copies) or into it (which would leave them stale), is
+// SQL_ERROR with HYC00 and doesn't reach the base driver. Setting the implicit one back still works.
+TEST_F(DescriptorTest, ExplicitOrCopiedDescriptorOverWideCharacterCopiesIsRefused) {
+    env_.use_4_bytes_user_app = true;
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC desc = AllocDesc(dbc);
+    EXPECT_EQ(SQL_SUCCESS, BindTextColumn(stmt));
+    EXPECT_EQ(SQL_SUCCESS, BindTextParameter(stmt));
+
+    for (const SQLINTEGER attribute : {SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC}) {
+        SCOPED_TRACE(attribute);
+        EXPECT_EQ(SQL_ERROR, RDS_SQLSetStmtAttr(stmt, attribute, desc, SQL_IS_POINTER));
+        EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+        EXPECT_EQ(SQL_ERROR, SQLCopyDesc(GetDesc(stmt, attribute), desc));
+        EXPECT_EQ("HYC00", StateOf(AsDesc(desc)->err));
+        EXPECT_EQ(SQL_ERROR, SQLCopyDesc(desc, GetDesc(stmt, attribute)));
+        EXPECT_EQ("HYC00", StateOf(AsDesc(GetDesc(stmt, attribute))->err));
+    }
+    EXPECT_TRUE(desc_base_driver->desc_sets.empty());
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, nullptr, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_PARAM_DESC, nullptr, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, desc));
+    Disconnect(dbc);
+}
 #endif

@@ -2851,6 +2851,7 @@ bool RDS_HasOneRowCopies(STMT* stmt, bool rows) {
 
 bool RDS_HasOneRowCopies(DESC* desc) {
     STMT* stmt = desc->stmt;
+    // An explicit descriptor has none: SQLBindCol and SQLBindParameter don't copy into one.
     if (stmt == nullptr || !stmt->dbc->plugin_service->GetOdbcHelper()->NeedsConversion()) {
         return false;
     }
@@ -2870,6 +2871,11 @@ bool RDS_RefuseMultiRowWithCopies(STMT* stmt, SQLINTEGER attribute, SQLULEN valu
 }
 
 bool RDS_RefuseCopiedBinding(STMT* stmt, bool rows, const char* function) {
+    // The copy is one per statement record, so only the statement's implicit descriptor may point at it.
+    if ((rows ? stmt->explicit_row_desc : stmt->explicit_param_desc) != nullptr) {
+        RDS_WcharCopiesError(stmt, function, "An application descriptor set with SQLSetStmtAttr");
+        return true;
+    }
     if (!UsesMultiRowBindings(stmt, rows)) {
         return false;
     }
@@ -2950,6 +2956,12 @@ namespace {
                 ERR_INVALID_ATTRIBUTE_VALUE);
             return SQL_ERROR;
         }
+#if UNICODE && !defined(_WIN32)
+        // The statement's copies of SQL_C_WCHAR bindings are its own: only its implicit descriptor may point at them.
+        if (desc && RDS_HasOneRowCopies(stmt, attribute == SQL_ATTR_APP_ROW_DESC)) {
+            return RDS_WcharCopiesError(stmt, "SQLSetStmtAttr", "An application descriptor");
+        }
+#endif
         DESC*& explicit_desc = attribute == SQL_ATTR_APP_ROW_DESC ? stmt->explicit_row_desc : stmt->explicit_param_desc;
         if (!stmt->wrapped_stmt) {
             explicit_desc = desc;

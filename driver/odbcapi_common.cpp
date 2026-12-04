@@ -631,10 +631,20 @@ SQLRETURN SQL_API SQLCopyDesc(
         const DBC* src_dbc = src_desc->dbc;
         const ENV* src_env = src_dbc->env;
 
+    #if UNICODE && !defined(_WIN32)
+        // Before the descriptors' locks: a statement's lock is taken before its descriptors'. The copies of a statement's
+        // SQL_C_WCHAR bindings are its own: no other descriptor may point at them, nor may its own lose them.
+        const bool refused = RDS_HasOneRowCopies(src_desc) || RDS_HasOneRowCopies(dst_desc);
+    #endif
         // Both at once: SQLCopyDesc(A, B) and SQLCopyDesc(B, A) on two threads, each taking them in turn, could deadlock.
         const std::scoped_lock lock_guard(src_desc->lock, dst_desc->lock);
         // The call's diagnostics go to the target.
         ClearError(dst_desc);
+    #if UNICODE && !defined(_WIN32)
+        if (refused) {
+            return RDS_WcharCopiesError(dst_desc, "SQLCopyDesc", "Copying to or from this ARD or APD");
+        }
+    #endif
 
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCopyDesc>(src_env->driver_lib_loader, RdsFuncNames::CopyDesc,
             src_desc->wrapped_desc, dst_desc->wrapped_desc

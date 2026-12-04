@@ -404,7 +404,8 @@ ENV* RDS_GetEnvFromHandle(SQLSMALLINT handle_type, SQLHANDLE handle);
 // When the SQLWCHARs differ, the base driver gets one-row copies of the SQL_C_WCHAR bindings (STMT::bound_col_buffers
 // for rows, bound_param_buffers). RDS_HasOneRowCopies(DESC*) is for a statement's implicit ARD or APD. The Refuse
 // functions put HYC00 on the statement and return true for an attribute or option, or a binding that gets a copy, that
-// would have the base driver use them for more than one row or parameter set, row-wise or at a bind offset.
+// would have the base driver use them for more than one row or parameter set, row-wise or at a bind offset, and for
+// such a binding on an explicit ARD or APD.
 bool RDS_HasOneRowCopies(STMT* stmt, bool rows);
 bool RDS_HasOneRowCopies(DESC* desc);
 bool RDS_RefuseMultiRowWithCopies(STMT* stmt, SQLINTEGER attribute, SQLULEN value, const char* function);
