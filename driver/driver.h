@@ -130,6 +130,8 @@ struct DBC {
     // Connection Information, i.e. Server, Port, UID, Pass, Plugin Info, etc
     std::map<std::string, std::string> conn_attr;  // Key, Value
     bool allow_interactive_auth = false;
+    // The driver manager said how wide the app's SQLWCHAR is (iODBC's SQL_ATTR_APP_WCHAR_TYPE)
+    bool app_wchar_type_known = false;
     BasePlugin* plugin_head = nullptr;
     std::shared_ptr<PluginService> plugin_service;
     std::unique_ptr<ErrInfo> err;
