@@ -289,6 +289,7 @@ ConvertedSqltchar OdbcHelper::ConvertInput(SQLTCHAR* in, SQLINTEGER in_length) c
         in,
         in_length);
     result.tchar_ptr = result.data.data();
+    result.widths_differ = NeedsConversion();
 #else
     result.tchar_ptr = in;
 #endif
@@ -477,6 +478,57 @@ bool OdbcHelper::IsStringDiagField(const SQLSMALLINT diag_identifier) {
         default:
             return false;
     }
+}
+
+bool OdbcHelper::IsStringInfoType(const SQLUSMALLINT info_type) {
+    // SQL_DRIVER_NAME and SQL_DRIVER_VER are the wrapper's own.
+    switch (info_type) {
+        case SQL_ACCESSIBLE_PROCEDURES:
+        case SQL_ACCESSIBLE_TABLES:
+        case SQL_CATALOG_NAME:
+        case SQL_CATALOG_NAME_SEPARATOR:
+        case SQL_CATALOG_TERM:
+        case SQL_COLLATION_SEQ:
+        case SQL_COLUMN_ALIAS:
+        case SQL_DATA_SOURCE_NAME:
+        case SQL_DATA_SOURCE_READ_ONLY:
+        case SQL_DATABASE_NAME:
+        case SQL_DBMS_NAME:
+        case SQL_DBMS_VER:
+        case SQL_DESCRIBE_PARAMETER:
+        case SQL_DRIVER_ODBC_VER:
+        case SQL_EXPRESSIONS_IN_ORDERBY:
+        case SQL_IDENTIFIER_QUOTE_CHAR:
+        case SQL_INTEGRITY:
+        case SQL_KEYWORDS:
+        case SQL_LIKE_ESCAPE_CLAUSE:
+        case SQL_MAX_ROW_SIZE_INCLUDES_LONG:
+        case SQL_MULT_RESULT_SETS:
+        case SQL_MULTIPLE_ACTIVE_TXN:
+        case SQL_NEED_LONG_DATA_LEN:
+        case SQL_ODBC_VER:
+        case SQL_ORDER_BY_COLUMNS_IN_SELECT:
+        case SQL_OUTER_JOINS:
+        case SQL_PROCEDURE_TERM:
+        case SQL_PROCEDURES:
+        case SQL_ROW_UPDATES:
+        case SQL_SCHEMA_TERM:
+        case SQL_SEARCH_PATTERN_ESCAPE:
+        case SQL_SERVER_NAME:
+        case SQL_SPECIAL_CHARACTERS:
+        case SQL_TABLE_TERM:
+        case SQL_USER_NAME:
+        case SQL_XOPEN_CLI_YEAR:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool OdbcHelper::IsStringColAttribute(const SQLUSMALLINT field_identifier) {
+    // SQL_COLUMN_TYPE_NAME, SQL_COLUMN_TABLE_NAME, SQL_COLUMN_OWNER_NAME, SQL_COLUMN_QUALIFIER_NAME and
+    // SQL_COLUMN_LABEL have the values of their SQL_DESC_ names; SQL_COLUMN_NAME doesn't.
+    return field_identifier == SQL_COLUMN_NAME || IsStringDescField(static_cast<SQLSMALLINT>(field_identifier));
 }
 
 void OdbcHelper::AdjustByteLength(SQLSMALLINT* length_ptr) const {
