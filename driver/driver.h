@@ -197,6 +197,8 @@ struct DESC {
     std::recursive_mutex lock;
     // TODO - What to put here
     DBC* dbc;
+    // The statement that owns this implicit descriptor; nullptr for one from SQLAllocHandle.
+    STMT* stmt = nullptr;
     SQLHDESC wrapped_desc = SQL_NULL_HDESC;
     std::unique_ptr<ErrInfo> err;
     char sql_error_called = 0;

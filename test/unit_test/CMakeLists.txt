@@ -48,6 +48,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_monitor_delay_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/default_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/descriptor_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_guard_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
