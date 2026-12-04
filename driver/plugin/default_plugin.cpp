@@ -201,6 +201,26 @@ SQLRETURN DefaultPlugin::Execute(
                 stmt->wrapped_stmt, key, val.first, val.second
             );
         }
+        // and the explicit ARD and APD, through base descriptors on this base connection
+        for (const auto& [attribute, desc] : {
+                 std::pair{SQL_ATTR_APP_ROW_DESC, stmt->explicit_row_desc},
+                 std::pair{SQL_ATTR_APP_PARAM_DESC, stmt->explicit_param_desc},
+             }) {
+            if (desc) {
+                res = OdbcHelper::SetWrappedAppDesc(env->driver_lib_loader, stmt, attribute, desc);
+                if (!SQL_SUCCEEDED(res.fn_result)) {
+                    // Not run on the implicit one: drop the base statement, so the next call tries again
+                    LOG(ERROR) << "Unable to set the statement's explicit descriptor " << attribute;
+                    RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(env->driver_lib_loader, RdsFuncNames::FreeHandle,
+                        SQL_HANDLE_STMT, stmt->wrapped_stmt
+                    );
+                    stmt->wrapped_stmt = SQL_NULL_HSTMT;
+                    ClearError(stmt);
+                    stmt->err = std::make_unique<ErrInfo>("Unable to set the statement's explicit descriptor", ERR_UNDERLYING_HANDLE_NULL);
+                    return SQL_ERROR;
+                }
+            }
+        }
         // Cursor Name
         const std::string cursor_name = stmt->cursor_name;
 #if UNICODE
