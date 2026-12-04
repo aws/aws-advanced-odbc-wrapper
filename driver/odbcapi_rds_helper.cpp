@@ -1430,6 +1430,12 @@ SQLRETURN RDS_SQLGetCursorName(
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
 
+    // BufferLength counts characters and can't be negative (HY090, as the driver manager checks). Nothing is written.
+    if (BufferLength < 0) {
+        stmt->err = std::make_unique<ErrInfo>("SQLGetCursorName - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
+    }
+
     if (stmt->wrapped_stmt) {
 #if UNICODE
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
@@ -1864,7 +1870,10 @@ SQLRETURN RDS_SQLGetDiagField(
             }
 
             // Pass info back to caller
-            if (char_value) {
+            if (BufferLength < 0 && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
+                // A string field needs a BufferLength of 0 or more; nothing is written.
+                ret = SQL_ERROR;
+            } else if (char_value) {
                 len = char_value->size();
                 if (DiagInfoPtr) {
                     const size_t capacity = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
@@ -1910,8 +1919,14 @@ SQLRETURN RDS_SQLGetDiagRec(
     std::optional<ErrInfo> err;
     bool has_underlying_data = false;
 
-#if UNICODE
     env = RDS_GetEnvFromHandle(HandleType, Handle);
+    // BufferLength counts characters and can't be negative: an error, with nothing written and no record (SQLGetDiagRec
+    // posts none about itself). unixODBC passes the request for a driver's record through without checking it.
+    if (BufferLength < 0) {
+        return env ? SQL_ERROR : SQL_INVALID_HANDLE;
+    }
+
+#if UNICODE
     SQLTCHAR new_state_buffer[MAX_SQL_STATE_LEN * 2] = {0};
     std::vector<SQLTCHAR> new_msg_vector(static_cast<size_t>(BufferLength) * 2, '\0');
     SQLTCHAR* new_msg_buffer = new_msg_vector.data();
@@ -2169,6 +2184,15 @@ SQLRETURN RDS_SQLGetInfo(
         return SQL_INVALID_HANDLE;
     }
 
+    // BufferLength can't be negative, for any info type (HY090): driver managers reject it, but the base driver
+    // doesn't check it. Nothing is written.
+    if (BufferLength < 0) {
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        ClearError(dbc);
+        dbc->err = std::make_unique<ErrInfo>("SQLGetInfo - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
+    }
+
     // Naming and version for Wrapper
     switch (InfoType) {
         case SQL_DRIVER_NAME:
@@ -2249,11 +2273,11 @@ SQLRETURN RDS_SQLGetInfo(
         const bool user_4_byte = dbc->env != nullptr && dbc->env->use_4_bytes_user_app.load();
         const SQLULEN char_bytes = user_4_byte ? 2 * sizeof(SQLTCHAR) : sizeof(SQLTCHAR);
         // The app's whole characters that fit in BufferLength bytes, the terminator included
-        const size_t buf_chars = BufferLength > 0 ? static_cast<size_t>(BufferLength) / char_bytes : 0;
+        const size_t buf_chars = static_cast<size_t>(BufferLength) / char_bytes;
         len = CopyUTF8ToAppChars(char_value, InfoValuePtr, buf_chars, user_4_byte);
 #else
         const SQLULEN char_bytes = sizeof(SQLTCHAR);
-        const size_t buf_chars = BufferLength > 0 ? static_cast<size_t>(BufferLength) : 0;
+        const size_t buf_chars = static_cast<size_t>(BufferLength);
         len = strlen(char_value);
         if (InfoValuePtr) {
             snprintf(static_cast<char*>(InfoValuePtr), buf_chars, "%s", char_value);

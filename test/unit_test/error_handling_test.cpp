@@ -624,3 +624,71 @@ TEST_F(ErrorHandlingTest, GetInfo_AsyncDbcFunctionsIsAnSqlUinteger) {
     EXPECT_EQ(static_cast<SQLSMALLINT>(sizeof(SQLUINTEGER)), length);
     EXPECT_FALSE(dbc_->err);
 }
+
+// A negative BufferLength is an error with nothing written. It was taken as a huge size, which wrote the whole string,
+// or a NUL just before the buffer: so each buffer has guard characters on both sides.
+namespace {
+constexpr SQLTCHAR GUARD = 0x5A;
+constexpr size_t GUARD_UNITS = 8;
+
+std::vector<SQLTCHAR> GuardedBuffer() {
+    return std::vector<SQLTCHAR>(GUARD_UNITS + 64, GUARD);
+}
+
+bool Untouched(const std::vector<SQLTCHAR>& buf) {
+    return std::all_of(buf.begin(), buf.end(), [](const SQLTCHAR unit) { return unit == GUARD; });
+}
+}  // namespace
+
+TEST_F(ErrorHandlingTest, GetInfo_NegativeBufferLengthIsHY090) {
+    std::vector<SQLTCHAR> out = GuardedBuffer();
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, out.data() + GUARD_UNITS, -1, &length));
+    EXPECT_TRUE(Untouched(out));
+    EXPECT_EQ(77, length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("HY090", dbc_->err->sqlstate);
+}
+
+TEST_F(ErrorHandlingTest, GetCursorName_NegativeBufferLengthIsHY090) {
+    std::vector<SQLTCHAR> out = GuardedBuffer();
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetCursorName(stmt_, out.data() + GUARD_UNITS, -1, &length));
+    EXPECT_TRUE(Untouched(out));
+    EXPECT_EQ(77, length);
+    ASSERT_TRUE(stmt_->err);
+    EXPECT_EQ("HY090", stmt_->err->sqlstate);
+}
+
+// The diagnostic functions post no record about themselves.
+TEST_F(ErrorHandlingTest, DiagRec_NegativeBufferLengthIsAnError) {
+    dbc_->err = std::make_unique<ErrInfo>("wrapper message", ERR_GENERAL_ERROR);
+    std::vector<SQLTCHAR> state = GuardedBuffer();
+    std::vector<SQLTCHAR> message = GuardedBuffer();
+    SQLINTEGER native = 77;
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, state.data() + GUARD_UNITS, &native,
+        message.data() + GUARD_UNITS, -1, &length, false));
+    EXPECT_TRUE(Untouched(state));
+    EXPECT_TRUE(Untouched(message));
+    EXPECT_EQ(77, native);
+    EXPECT_EQ(77, length);
+}
+
+TEST_F(ErrorHandlingTest, DiagField_NegativeBufferLengthIsAnErrorForAStringField) {
+    stmt_->err = std::make_unique<ErrInfo>("SQLExecDirect - Connection not open", ERR_CONNECTION_NOT_OPEN);
+    std::vector<SQLTCHAR> message = GuardedBuffer();
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_MESSAGE_TEXT,
+        message.data() + GUARD_UNITS, -1, &length));
+    EXPECT_TRUE(Untouched(message));
+    EXPECT_EQ(77, length);
+
+    SQLINTEGER native = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_NATIVE, &native, -1, nullptr));
+    EXPECT_EQ(static_cast<SQLINTEGER>(ERR_CONNECTION_NOT_OPEN), native);
+}
