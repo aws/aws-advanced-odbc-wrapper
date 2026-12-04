@@ -700,27 +700,19 @@ SQLRETURN SQL_API SQLCopyDesc(
         if (!HasWrappedHandle(dst_desc)) {
             return SQL_INVALID_HANDLE;
         }
-        DBC* src_dbc = src_desc->dbc;
+        const DBC* src_dbc = src_desc->dbc;
         const ENV* src_env = src_dbc->env;
 
-        const std::lock_guard<std::recursive_mutex> lock_guard_src(src_desc->lock);
-        const std::lock_guard<std::recursive_mutex> lock_guard_dst(dst_desc->lock);
+        // Both at once: SQLCopyDesc(A, B) and SQLCopyDesc(B, A) on two threads, each taking them in turn, could deadlock.
+        const std::scoped_lock lock_guard(src_desc->lock, dst_desc->lock);
         // The call's diagnostics go to the target.
         ClearError(dst_desc);
 
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCopyDesc>(src_env->driver_lib_loader, RdsFuncNames::CopyDesc,
             src_desc->wrapped_desc, dst_desc->wrapped_desc
         );
-        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_DESC, dst_desc, res);
-
-        // Move to use new DBC
-        if (dst_desc->dbc) {
-            dst_desc->dbc->desc_list.remove(dst_desc);
-        }
-        src_dbc->desc_list.emplace_back(dst_desc);
-        dst_desc->dbc = src_desc->dbc;
-
-        return ret;
+        // Only the target's fields change; it stays on its own connection.
+        return RDS_ProcessLibRes(SQL_HANDLE_DESC, dst_desc, res);
     });
 }
 
