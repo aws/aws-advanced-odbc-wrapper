@@ -29,7 +29,9 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -53,6 +55,8 @@ namespace {
         std::uintptr_t next_handle = 0x7000;
         std::map<SQLHSTMT, FakeBaseStmt> stmts;
         std::map<SQLHDESC, SQLHDBC> descs;  // live descriptors, the implicit ones too, and their connection
+        std::vector<std::pair<SQLINTEGER, SQLPOINTER>> desc_sets;  // SQLSetStmtAttr's ARD and APD values
+        std::vector<SQLHDESC> bound;  // the descriptor each SQLBindCol and SQLBindParameter wrote to
         int desc_frees = 0;
     };
     std::unique_ptr<FakeDescBaseDriver> desc_base_driver;
@@ -78,6 +82,7 @@ namespace {
         return SQL_SUCCESS;
     }
 
+    // Freeing a descriptor leaves the statements that use it on it, as psqlODBC did before 18.00.0002.
     SQLRETURN FakeFreeHandle(SQLSMALLINT type, SQLHANDLE handle) {
         if (type == SQL_HANDLE_DESC) {
             ++desc_base_driver->desc_frees;
@@ -103,6 +108,31 @@ namespace {
         } else {
             *static_cast<SQLHDESC*>(value) = base_stmt.implicit.at(attribute);
         }
+        return SQL_SUCCESS;
+    }
+
+    // Like psqlODBC, any value becomes the statement's ARD or APD (NULL its implicit one); psqlODBC crashes later on one
+    // that isn't one of its live descriptors.
+    SQLRETURN FakeSetStmtAttr(SQLHSTMT stmt, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER /*length*/) {
+        FakeBaseStmt& base_stmt = desc_base_driver->stmts.at(stmt);
+        if (attribute == SQL_ATTR_APP_ROW_DESC || attribute == SQL_ATTR_APP_PARAM_DESC) {
+            desc_base_driver->desc_sets.emplace_back(attribute, value);
+            SQLHDESC& current = attribute == SQL_ATTR_APP_ROW_DESC ? base_stmt.ard : base_stmt.apd;
+            current = value != nullptr ? value : base_stmt.implicit[attribute];
+        }
+        return SQL_SUCCESS;
+    }
+
+    SQLRETURN FakeBindCol(SQLHSTMT stmt, SQLUSMALLINT /*column*/, SQLSMALLINT /*type*/, SQLPOINTER /*value*/,
+                          SQLLEN /*length*/, SQLLEN* /*indicator*/) {
+        desc_base_driver->bound.push_back(desc_base_driver->stmts.at(stmt).ard);
+        return SQL_SUCCESS;
+    }
+
+    SQLRETURN FakeBindParameter(SQLHSTMT stmt, SQLUSMALLINT /*number*/, SQLSMALLINT /*io_type*/,
+                                SQLSMALLINT /*value_type*/, SQLSMALLINT /*param_type*/, SQLULEN /*size*/,
+                                SQLSMALLINT /*digits*/, SQLPOINTER /*value*/, SQLLEN /*length*/, SQLLEN* /*indicator*/) {
+        desc_base_driver->bound.push_back(desc_base_driver->stmts.at(stmt).apd);
         return SQL_SUCCESS;
     }
 
@@ -146,6 +176,9 @@ namespace {
                 {RdsFuncNames::FreeHandle, AsFuncHandle(&FakeFreeHandle)},
                 {RdsFuncNames::Disconnect, AsFuncHandle(&FakeDisconnect)},
                 {RdsFuncNames::GetStmtAttr, AsFuncHandle(&FakeGetStmtAttr)},
+                {RdsFuncNames::SetStmtAttr, AsFuncHandle(&FakeSetStmtAttr)},
+                {RdsFuncNames::BindCol, AsFuncHandle(&FakeBindCol)},
+                {RdsFuncNames::BindParameter, AsFuncHandle(&FakeBindParameter)},
                 {RdsFuncNames::GetDescField, AsFuncHandle(&FakeGetDescField)},
                 {RdsFuncNames::GetDescRec, AsFuncHandle(&FakeGetDescRec)},
                 {RdsFuncNames::SetDescField, AsFuncHandle(&FakeSetDescField)},
@@ -172,6 +205,10 @@ namespace {
     DESC* AsDesc(SQLHDESC handle) {
         return static_cast<DESC*>(handle);
     }
+
+    STMT* AsStmt(SQLHSTMT handle) {
+        return static_cast<STMT*>(handle);
+    }
 }  // namespace
 
 class DescriptorTest : public testing::Test {
@@ -181,6 +218,8 @@ protected:
     int base_dbc_ = 0;
     int other_base_dbc_ = 0;
     std::shared_ptr<OdbcHelper> odbc_helper_;
+    SQLINTEGER value_ = 0;
+    SQLLEN indicator_ = 0;
 
     void SetUp() override {
         desc_base_driver = std::make_unique<FakeDescBaseDriver>();
@@ -225,6 +264,19 @@ protected:
         SQLHDESC desc = SQL_NULL_HDESC;
         EXPECT_EQ(SQL_SUCCESS, SQLAllocHandle(SQL_HANDLE_DESC, dbc, &desc));
         return desc;
+    }
+
+    // The base statement's own implicit descriptor for attribute.
+    static SQLHDESC BaseImplicit(SQLHSTMT stmt, SQLINTEGER attribute) {
+        return desc_base_driver->stmts.at(AsStmt(stmt)->wrapped_stmt).implicit.at(attribute);
+    }
+
+    SQLRETURN BindColumn(SQLHSTMT stmt) {
+        return SQLBindCol(stmt, 1, SQL_C_SLONG, &value_, 0, &indicator_);
+    }
+
+    SQLRETURN BindParameter(SQLHSTMT stmt) {
+        return SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &value_, 0, &indicator_);
     }
 
     static void Disconnect(DBC* dbc) {
@@ -337,5 +389,111 @@ TEST_F(DescriptorTest, CopyDoesntHoldTheSourceWhileItWaitsForTheTarget) {
     EXPECT_EQ(SQL_SUCCESS, copied.get());
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, source));
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, target));
+    Disconnect(dbc);
+}
+
+// An explicit ARD reaches the base driver as the base driver's own descriptor, so SQLBindCol binds in it, and the
+// statement's own implicit ARD as NULL: an app sets it back that way, and unixODBC passes it for an app's NULL to a
+// driver that has only SQLSetStmtAttrW. The base driver got the wrapper's DESC both times, and psqlODBC crashed in
+// SQLBindCol.
+TEST_F(DescriptorTest, SetStmtAttrGivesTheBaseDriverItsOwnArd) {
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC implicit_ard = GetDesc(stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC ard = AllocDesc(dbc);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, ard, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, BindColumn(stmt));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, implicit_ard, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, BindColumn(stmt));
+
+    EXPECT_EQ((std::vector<SQLHDESC>{AsDesc(ard)->wrapped_desc, BaseImplicit(stmt, SQL_ATTR_APP_ROW_DESC)}),
+              desc_base_driver->bound);
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, ard));
+    Disconnect(dbc);
+}
+
+// A descriptor the statement can't use gets HY017 (another implicit descriptor: its IRD, its APD as the ARD, another
+// statement's ARD) or HY024 (another connection's), and nothing reaches the base driver.
+TEST_F(DescriptorTest, SetStmtAttrRefusesADescriptorTheStatementCantUse) {
+    DBC* dbc = Connect(&base_dbc_);
+    DBC* other_dbc = Connect(&other_base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHSTMT other_stmt = AllocStmt(dbc);
+    SQLHDESC other_dbc_desc = AllocDesc(other_dbc);
+    const std::vector<std::tuple<SQLINTEGER, SQLHDESC, std::string>> refused = {
+        {SQL_ATTR_APP_ROW_DESC, GetDesc(stmt, SQL_ATTR_IMP_ROW_DESC), "HY017"},
+        {SQL_ATTR_APP_ROW_DESC, GetDesc(stmt, SQL_ATTR_APP_PARAM_DESC), "HY017"},
+        {SQL_ATTR_APP_ROW_DESC, GetDesc(other_stmt, SQL_ATTR_APP_ROW_DESC), "HY017"},
+        {SQL_ATTR_APP_PARAM_DESC, other_dbc_desc, "HY024"},
+    };
+
+    for (const auto& [attribute, desc, state] : refused) {
+        EXPECT_EQ(SQL_ERROR, RDS_SQLSetStmtAttr(stmt, attribute, desc, SQL_IS_POINTER));
+        ASSERT_NE(nullptr, AsStmt(stmt)->err);
+        EXPECT_EQ(state, AsStmt(stmt)->err->sqlstate);
+    }
+
+    EXPECT_TRUE(desc_base_driver->desc_sets.empty());
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, other_stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, other_dbc_desc));
+    Disconnect(other_dbc);
+    Disconnect(dbc);
+}
+
+// SQLGetStmtAttr returns the descriptor the app set (the driver managers answer it themselves; without one the app got
+// the wrong one), and the implicit descriptor keeps its own base handle. It returned the implicit descriptor and put
+// the base driver's answer, the explicit one's base descriptor, in it.
+TEST_F(DescriptorTest, GetStmtAttrReturnsTheDescriptorTheAppSet) {
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC implicit_ard = GetDesc(stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC implicit_apd = GetDesc(stmt, SQL_ATTR_APP_PARAM_DESC);
+    SQLHDESC ard = AllocDesc(dbc);
+    SQLHDESC apd = AllocDesc(dbc);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, ard, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_PARAM_DESC, apd, SQL_IS_POINTER));
+    EXPECT_EQ(ard, GetDesc(stmt, SQL_ATTR_APP_ROW_DESC));
+    EXPECT_EQ(apd, GetDesc(stmt, SQL_ATTR_APP_PARAM_DESC));
+    EXPECT_EQ(BaseImplicit(stmt, SQL_ATTR_APP_ROW_DESC), AsDesc(implicit_ard)->wrapped_desc);
+    EXPECT_EQ(BaseImplicit(stmt, SQL_ATTR_APP_PARAM_DESC), AsDesc(implicit_apd)->wrapped_desc);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, SQL_NULL_HDESC, SQL_IS_POINTER));
+    EXPECT_EQ(implicit_ard, GetDesc(stmt, SQL_ATTR_APP_ROW_DESC));
+    EXPECT_EQ(apd, GetDesc(stmt, SQL_ATTR_APP_PARAM_DESC));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, ard));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, apd));
+    Disconnect(dbc);
+}
+
+// Freeing an explicit descriptor puts the statements that use it back on their implicit descriptors, as ODBC says, in
+// the base driver too. Both kept the freed descriptor, and on a base driver that doesn't detach it (psqlODBC before
+// 18.00.0002) the base statements kept its freed base descriptor.
+TEST_F(DescriptorTest, FreeingAnExplicitDescriptorPutsItsStatementsBackOnTheirImplicitOnes) {
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT fetch_stmt = AllocStmt(dbc);
+    SQLHSTMT insert_stmt = AllocStmt(dbc);
+    SQLHDESC implicit_ard = GetDesc(fetch_stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC implicit_apd = GetDesc(insert_stmt, SQL_ATTR_APP_PARAM_DESC);
+    SQLHDESC shared = AllocDesc(dbc);
+    // One descriptor as one statement's ARD and the other's APD (the ODBC reference's way to copy rows).
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(fetch_stmt, SQL_ATTR_APP_ROW_DESC, shared, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(insert_stmt, SQL_ATTR_APP_PARAM_DESC, shared, SQL_IS_POINTER));
+
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, shared));
+
+    EXPECT_EQ(implicit_ard, GetDesc(fetch_stmt, SQL_ATTR_APP_ROW_DESC));
+    EXPECT_EQ(implicit_apd, GetDesc(insert_stmt, SQL_ATTR_APP_PARAM_DESC));
+    EXPECT_EQ(SQL_SUCCESS, BindColumn(fetch_stmt));
+    EXPECT_EQ(SQL_SUCCESS, BindParameter(insert_stmt));
+    EXPECT_EQ((std::vector<SQLHDESC>{BaseImplicit(fetch_stmt, SQL_ATTR_APP_ROW_DESC),
+                                     BaseImplicit(insert_stmt, SQL_ATTR_APP_PARAM_DESC)}),
+              desc_base_driver->bound);
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, insert_stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, fetch_stmt));
     Disconnect(dbc);
 }
