@@ -282,28 +282,28 @@ TEST_F(ErrorHandlingTest, DiagField_SubclassOriginReportsOdbc3ForSubclassState) 
     // 08S01 is an ODBC 3 subclass.
     dbc_->err = std::make_unique<ErrInfo>("Connection failed", ERR_COMMUNICATION_LINK_FAILURE);
 
-    char origin[MAX_SQL_STATE_LEN * sizeof(SQLTCHAR) * 4] = {0};
+    SQLTCHAR origin[MAX_SQL_STATE_LEN * 4] = {0};
     SQLSMALLINT length = 0;
     const SQLRETURN ret = RDS_SQLGetDiagField(
         SQL_HANDLE_DBC, dbc_, 1, SQL_DIAG_SUBCLASS_ORIGIN,
         origin, sizeof(origin), &length);
 
     EXPECT_EQ(SQL_SUCCESS, ret);
-    EXPECT_STREQ("ODBC 3.0", origin);
+    EXPECT_STREQ("ODBC 3.0", AS_UTF8_CSTR(origin));
 }
 
 TEST_F(ErrorHandlingTest, DiagField_SubclassOriginReportsIsoForNonSubclassState) {
     // HY000 is not an ODBC 3 subclass.
     dbc_->err = std::make_unique<ErrInfo>("General error", ERR_GENERAL_ERROR);
 
-    char origin[MAX_SQL_STATE_LEN * sizeof(SQLTCHAR) * 4] = {0};
+    SQLTCHAR origin[MAX_SQL_STATE_LEN * 4] = {0};
     SQLSMALLINT length = 0;
     const SQLRETURN ret = RDS_SQLGetDiagField(
         SQL_HANDLE_DBC, dbc_, 1, SQL_DIAG_SUBCLASS_ORIGIN,
         origin, sizeof(origin), &length);
 
     EXPECT_EQ(SQL_SUCCESS, ret);
-    EXPECT_STREQ("ISO 9075", origin);
+    EXPECT_STREQ("ISO 9075", AS_UTF8_CSTR(origin));
 }
 
 TEST_F(ErrorHandlingTest, ErrInfo_NullCStringYieldsEmptyMessage) {
@@ -338,8 +338,8 @@ TEST_F(ErrorHandlingTest, DiagRec_EmptyMessageStillReportsSqlState) {
 TEST_F(ErrorHandlingTest, DiagField_EmptyMessageTextWritesEmptyString) {
     dbc_->err = std::make_unique<ErrInfo>("", ERR_COMMUNICATION_LINK_FAILURE);
 
-    char message[MAX_MSG_LEN];
-    std::fill_n(message, sizeof(message), 'X');
+    SQLTCHAR message[MAX_MSG_LEN];
+    std::fill_n(message, MAX_MSG_LEN, 'X');
     SQLSMALLINT length = -1;
 
     const SQLRETURN ret = RDS_SQLGetDiagField(
@@ -347,7 +347,7 @@ TEST_F(ErrorHandlingTest, DiagField_EmptyMessageTextWritesEmptyString) {
         message, sizeof(message), &length);
 
     EXPECT_EQ(SQL_SUCCESS, ret);
-    EXPECT_STREQ("", message);
+    EXPECT_STREQ("", AS_UTF8_CSTR(message));
     EXPECT_EQ(0, length);
 }
 
@@ -355,8 +355,8 @@ TEST_F(ErrorHandlingTest, DiagField_ConnectionNameWithoutDsnWritesEmptyString) {
     dbc_->err = std::make_unique<ErrInfo>("Connection failed", ERR_COMMUNICATION_LINK_FAILURE);
     ASSERT_FALSE(dbc_->conn_attr.contains(KEY_DSN));
 
-    char conn_name[MAX_MSG_LEN];
-    std::fill_n(conn_name, sizeof(conn_name), 'X');
+    SQLTCHAR conn_name[MAX_MSG_LEN];
+    std::fill_n(conn_name, MAX_MSG_LEN, 'X');
     SQLSMALLINT length = -1;
 
     const SQLRETURN ret = RDS_SQLGetDiagField(
@@ -364,14 +364,14 @@ TEST_F(ErrorHandlingTest, DiagField_ConnectionNameWithoutDsnWritesEmptyString) {
         conn_name, sizeof(conn_name), &length);
 
     EXPECT_EQ(SQL_SUCCESS, ret);
-    EXPECT_STREQ("", conn_name);
+    EXPECT_STREQ("", AS_UTF8_CSTR(conn_name));
     EXPECT_EQ(0, length);
 }
 
 TEST_F(ErrorHandlingTest, DiagField_MessageTextIsReturnedInFull) {
     dbc_->err = std::make_unique<ErrInfo>("Connection failed", ERR_COMMUNICATION_LINK_FAILURE);
 
-    char message[MAX_MSG_LEN] = {0};
+    SQLTCHAR message[MAX_MSG_LEN] = {0};
     SQLSMALLINT length = 0;
 
     const SQLRETURN ret = RDS_SQLGetDiagField(
@@ -379,7 +379,7 @@ TEST_F(ErrorHandlingTest, DiagField_MessageTextIsReturnedInFull) {
         message, sizeof(message), &length);
 
     EXPECT_EQ(SQL_SUCCESS, ret);
-    EXPECT_STREQ("Connection failed", message);
+    EXPECT_STREQ("Connection failed", AS_UTF8_CSTR(message));
 }
 
 TEST_F(ErrorHandlingTest, DiagRec_RecordTwoReturnsNoData) {
@@ -917,4 +917,84 @@ TEST_F(ErrorHandlingTest, GetConnectAttr_BeforeConnectCutValueHasA01004Record) {
     EXPECT_EQ(static_cast<SQLINTEGER>(2 * sizeof(SQLTCHAR)), length);
     ASSERT_TRUE(dbc_->err);
     EXPECT_EQ("01004", dbc_->err->sqlstate);
+}
+
+// The wrapper's record comes first, as SQLGetDiagRec returns it, also on a handle with a base driver handle.
+TEST_F(ErrorHandlingTest, DiagField_WrapperRecordBeforeBaseDriver) {
+    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
+    int base_handle = 0;  // no base driver: a call to it would replace the record with its own error
+    env_->wrapped_env = &base_handle;
+    dbc_->wrapped_dbc = &base_handle;
+    stmt_->wrapped_stmt = &base_handle;
+    desc_->wrapped_desc = &base_handle;
+    const struct {
+        SQLSMALLINT type;
+        SQLHANDLE handle;
+        std::unique_ptr<ErrInfo>& err;
+    } handles[] = {
+        {SQL_HANDLE_ENV, env_, env_->err},
+        {SQL_HANDLE_DBC, dbc_, dbc_->err},
+        {SQL_HANDLE_STMT, stmt_, stmt_->err},
+        {SQL_HANDLE_DESC, desc_, desc_->err},
+    };
+    for (const auto& h : handles) {
+        h.err = std::make_unique<ErrInfo>("wrapper message", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+        SQLTCHAR state[MAX_SQL_STATE_LEN * 2] = {0};
+        EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(h.type, h.handle, 1, SQL_DIAG_SQLSTATE, state,
+            static_cast<SQLSMALLINT>(sizeof(state)), nullptr)) << h.type;
+        EXPECT_STREQ("HYC00", AS_UTF8_CSTR(state)) << h.type;
+    }
+}
+
+#ifdef UNICODE
+// A string field is written in the app's characters, a cut one as a terminated prefix; the length counts bytes.
+TEST_F(ErrorHandlingTest, DiagField_StringFieldsUseTheAppCharacterType) {
+    stmt_->err = std::make_unique<ErrInfo>("wrapper message", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+    std::vector<SQLTCHAR> state(8, GUARD);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_SQLSTATE, state.data(),
+        static_cast<SQLSMALLINT>(4 * sizeof(SQLTCHAR)), &length));
+    EXPECT_STREQ("HYC", AS_UTF8_CSTR(state.data()));
+    EXPECT_EQ(GUARD, state[4]);
+    EXPECT_EQ(static_cast<SQLSMALLINT>(5 * sizeof(SQLTCHAR)), length);
+
+    // 4 bytes a character for a 4-byte SQLWCHAR app
+    env_->use_4_bytes_user_app = true;
+    std::vector<uint32_t> state4(8, 0xFFFFFFFF);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_SQLSTATE, state4.data(),
+        static_cast<SQLSMALLINT>(state4.size() * sizeof(uint32_t)), &length));
+    EXPECT_EQ((std::vector<uint32_t>{'H', 'Y', 'C', '0', '0', 0}), std::vector<uint32_t>(state4.begin(), state4.begin() + 6));
+    EXPECT_EQ(static_cast<SQLSMALLINT>(5 * sizeof(uint32_t)), length);
+}
+#endif
+
+// SQL_DIAG_COLUMN_NUMBER is an SQLINTEGER: nothing is written past it.
+TEST_F(ErrorHandlingTest, DiagField_ColumnNumberIsAnSqlInteger) {
+    stmt_->err = std::make_unique<ErrInfo>("wrapper message", ERR_GENERAL_ERROR);
+    SQLINTEGER out[2] = {0, 0x5A5A5A5A};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_COLUMN_NUMBER, out, 0, nullptr));
+    EXPECT_EQ(SQL_COLUMN_NUMBER_UNKNOWN, out[0]);
+    EXPECT_EQ(0x5A5A5A5A, out[1]);
+}
+
+// A statement's header fields with the wrapper's record: no rows and an unknown statement. Other handles have none.
+TEST_F(ErrorHandlingTest, DiagField_StatementHeaderFieldsWithAWrapperRecord) {
+    stmt_->err = std::make_unique<ErrInfo>("wrapper message", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+    SQLLEN rows = 77;
+    SQLINTEGER code = 77;
+    SQLTCHAR function[4] = {'x', 'x', 'x', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 0, SQL_DIAG_ROW_COUNT, &rows, 0, nullptr));
+    EXPECT_EQ(0, rows);
+    EXPECT_EQ(SQL_SUCCESS,
+        RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 0, SQL_DIAG_DYNAMIC_FUNCTION_CODE, &code, 0, nullptr));
+    EXPECT_EQ(SQL_DIAG_UNKNOWN_STATEMENT, code);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 0, SQL_DIAG_DYNAMIC_FUNCTION, function,
+        static_cast<SQLSMALLINT>(sizeof(function)), nullptr));
+    EXPECT_STREQ("", AS_UTF8_CSTR(function));
+
+    dbc_->err = std::make_unique<ErrInfo>("wrapper message", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetDiagField(SQL_HANDLE_DBC, dbc_, 0, SQL_DIAG_ROW_COUNT, &rows, 0, nullptr));
 }
