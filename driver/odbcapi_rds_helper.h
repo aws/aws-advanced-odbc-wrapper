@@ -408,8 +408,10 @@ std::shared_ptr<OdbcHelper> RDS_GetOdbcHelper(const DBC* dbc, const ENV* env);
 
 #if UNICODE && !defined(_WIN32)
 // The bound SQL_C_WCHAR parameters when the app's and the base driver's SQLWCHARs differ: copied into the base
-// driver's width before a statement runs (SQLExecute, SQLExecDirect).
+// driver's width before a statement runs (SQLExecute, SQLExecDirect), and the output ones back into the app's after it
+// ran, with SQL_SUCCESS_WITH_INFO and 01004 when the app's buffer cut one.
 void RDS_ConvertBoundParamBuffersBeforeExecute(STMT* stmt);
+SQLRETURN RDS_ConvertBoundParamBuffersAfterExecute(STMT* stmt, SQLRETURN ret, const char* function);
 #endif
 
 #endif // ODBCAPI_RDS_HELPER_H_
