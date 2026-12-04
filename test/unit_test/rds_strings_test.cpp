@@ -32,7 +32,7 @@ TEST_F(RdsStringsTest, SimpleConversion) {
 
 TEST_F(RdsStringsTest, SurrogatePairConversion) {
     // Rocket emoji as utf-32: 0x0001F680
-    // Each UChar32 occupies 2 SQLTCHAR elements (little-endian layout).
+    // Each 32-bit code point occupies 2 SQLTCHAR elements (little-endian layout).
     // We need the output buffer large enough for the surrogate pair + null.
     SQLTCHAR in[] = {0xF680, 0x0001, 0x0000, 0x0000};
     SQLTCHAR out[4] = {0};
@@ -74,7 +74,7 @@ TEST_F(RdsStringsTest, SurrogatePairTruncatedWhenBufferTooSmall) {
 TEST_F(RdsStringsTest, UnpairedSurrogateDroppedWhenTruncated) {
     // Two supplementary characters: U+1F680 and U+1F4A9
     // Each needs a surrogate pair (2 UTF-16 code units).
-    // With output_size=3, ICU would write 4 code units but we clamp to 3,
+    // With output_size=3, a full conversion yields 4 code units but we clamp to 3,
     // leaving an unpaired high surrogate. The fix should drop it back to 2.
     SQLTCHAR in[] = {0xF680, 0x0001, 0xF4A9, 0x0001, 0x0000, 0x0000};
     SQLTCHAR out[4] = {0};
@@ -89,21 +89,21 @@ TEST_F(RdsStringsTest, UnpairedSurrogateDroppedWhenTruncated) {
 }
 
 TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_NTS) {
-    // "ab" as UChar32: each codepoint takes 2 SQLTCHAR elements
+    // "ab" as a 32-bit code point: each codepoint takes 2 SQLTCHAR elements
     SQLTCHAR in[] = {97, 0, 98, 0, 0, 0};
     size_t len = GetLenOfSqltcharArray(in, SQL_NTS, true);
     EXPECT_EQ(len, 3u);
 }
 
 TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_NTS_WithSupplementary) {
-    // U+1F680 (rocket) as UChar32 in 2 SQLTCHAR elements then null
+    // U+1F680 (rocket) as a 32-bit code point in 2 SQLTCHAR elements then null
     SQLTCHAR in[] = {0xF680, 0x0001, 0x0000, 0x0000};
     size_t len = GetLenOfSqltcharArray(in, SQL_NTS, true);
     EXPECT_EQ(len, 3u);
 }
 
 TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_NTS_MixedBmpAndSupplementary) {
-    // 'a' (U+0061) as UChar32, then U+1F680 (rocket) as UChar32, then null
+    // 'a' (U+0061) as a 32-bit code point, then U+1F680 (rocket) as a 32-bit code point, then null
     SQLTCHAR in[] = {0x0061, 0x0000, 0xF680, 0x0001, 0x0000, 0x0000};
     size_t len = GetLenOfSqltcharArray(in, SQL_NTS, true);
     EXPECT_EQ(len, 4u);
@@ -147,14 +147,14 @@ TEST_F(RdsStringsTest, GetLenOfSqltcharArray_ZeroLength) {
 }
 
 TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_ExplicitLength_BMP) {
-    // "abc" as UChar32: 3 codepoints, each BMP, so UTF-16 length = 3 + 1 null = 4
+    // "abc" as a 32-bit code point: 3 codepoints, each BMP, so UTF-16 length = 3 + 1 null = 4
     SQLTCHAR in[] = {0x0061, 0x0000, 0x0062, 0x0000, 0x0063, 0x0000};
     size_t len = GetLenOfSqltcharArray(in, 3, true);
     EXPECT_EQ(len, 4u);
 }
 
 TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_ExplicitLength_Supplementary) {
-    // U+1F680 (rocket) as UChar32: 1 codepoint, needs surrogate pair = 2 UTF-16 units + 1 null = 3
+    // U+1F680 (rocket) as a 32-bit code point: 1 codepoint, needs surrogate pair = 2 UTF-16 units + 1 null = 3
     SQLTCHAR in[] = {0xF680, 0x0001, 0x0000, 0x0000};
     size_t len = GetLenOfSqltcharArray(in, 1, true);
     EXPECT_EQ(len, 3u);
@@ -175,10 +175,10 @@ TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_NTS_HighByteZero) {
 
 TEST_F(RdsStringsTest, GetLenOfSqltcharArray_4Byte_NTS_MultipleHighByteZero) {
     SQLTCHAR in[] = {
-        0x00AB, 0x0000,  // U+00AB as UChar32
-        0x00FF, 0x0000,  // U+00FF as UChar32
-        0x0041, 0x0000,  // U+0041 ('A') as UChar32
-        0x0000, 0x0000   // null terminator as UChar32
+        0x00AB, 0x0000,  // U+00AB as a 32-bit code point
+        0x00FF, 0x0000,  // U+00FF as a 32-bit code point
+        0x0041, 0x0000,  // U+0041 ('A') as a 32-bit code point
+        0x0000, 0x0000   // null terminator as a 32-bit code point
     };
     size_t len = GetLenOfSqltcharArray(in, SQL_NTS, true);
     EXPECT_EQ(len, 4u);

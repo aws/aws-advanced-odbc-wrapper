@@ -91,7 +91,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           brew update && brew upgrade && brew cleanup
-          brew install cmake unixodbc curl openssl@3 zlib icu4c
+          brew install cmake unixodbc curl openssl@3 zlib
       - name: Resolve AWS SDK version
         id: aws-sdk-version
         shell: bash
@@ -152,7 +152,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    # Keep pinned: the released .so links the build OS's glibc, libstdc++ and ICU (libicuuc.so.NN),
+    # Keep pinned: the released .so links the build OS's glibc and libstdc++,
     # so this image decides which distros can load the driver. Don't switch to ubuntu-latest.
     runs-on: ubuntu-24.04
     outputs:
