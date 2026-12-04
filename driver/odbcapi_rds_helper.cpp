@@ -257,12 +257,16 @@ SQLRETURN RDS_AllocStmt(
 
     stmt->app_row_desc = new DESC();
     stmt->app_row_desc->dbc = dbc;
+    stmt->app_row_desc->stmt = stmt;
     stmt->app_param_desc = new DESC();
     stmt->app_param_desc->dbc = dbc;
+    stmt->app_param_desc->stmt = stmt;
     stmt->imp_row_desc = new DESC();
     stmt->imp_row_desc->dbc = dbc;
+    stmt->imp_row_desc->stmt = stmt;
     stmt->imp_param_desc = new DESC();
     stmt->imp_param_desc->dbc = dbc;
+    stmt->imp_param_desc->stmt = stmt;
 
     dbc->stmt_list.emplace_back(stmt);
 
@@ -466,6 +470,14 @@ SQLRETURN RDS_FreeDesc(
         return SQL_INVALID_HANDLE;
     }
     DESC* desc = static_cast<DESC*>(DescriptorHandle);
+    if (desc->stmt != nullptr) {
+        // A statement's implicit descriptor: SQLFreeHandle on its statement frees it.
+        const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+        ClearError(desc);
+        desc->err = std::make_unique<ErrInfo>("SQLFreeHandle - Invalid use of an automatically allocated descriptor handle",
+            ERR_INVALID_USE_OF_AN_AUTOMATICALLY_ALLOCATED_DESCRIPTOR_HANDLE);
+        return SQL_ERROR;
+    }
     DBC* dbc = desc->dbc;
     const ENV* env = dbc->env;
 
