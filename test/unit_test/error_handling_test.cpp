@@ -560,3 +560,67 @@ TEST_F(ErrorHandlingTest, DriverConnect_AnsiReadsStringLength1Bytes) {
     EXPECT_EQ("admin", dbc_->conn_attr[KEY_DB_USERNAME]);
 }
 #endif // UNICODE
+
+// SQLGetInfo strings the wrapper answers itself: BufferLength and *StringLengthPtr count bytes of the app's characters.
+#ifdef UNICODE
+// 11 bytes hold 5 whole characters: a 4-character prefix and its terminator, with nothing written past them.
+TEST_F(ErrorHandlingTest, GetInfo_CutValueIsATerminatedPrefixInsideTheBuffer) {
+    const std::string name = DRIVER_NAME;
+    std::vector<SQLTCHAR> buf(64, 0xABAB);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, buf.data(), 11, &length));
+    for (size_t i = 0; i < 4; i++) {
+        EXPECT_EQ(static_cast<SQLTCHAR>(name[i]), buf[i]);
+    }
+    EXPECT_EQ(0, buf[4]);
+    for (size_t i = 5; i < buf.size(); i++) {
+        EXPECT_EQ(0xABAB, buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(static_cast<SQLSMALLINT>(name.size() * sizeof(SQLTCHAR)), length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("01004", dbc_->err->sqlstate);
+}
+
+TEST_F(ErrorHandlingTest, GetInfo_FourByteAppGetsFourByteCharacters) {
+    env_->use_4_bytes_user_app = true;
+    const std::string name = DRIVER_NAME;
+    std::vector<uint32_t> buf(64, 0xFFFFFFFF);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, buf.data(),
+        static_cast<SQLSMALLINT>(buf.size() * sizeof(uint32_t)), &length));
+    for (size_t i = 0; i < name.size(); i++) {
+        EXPECT_EQ(static_cast<uint32_t>(name[i]), buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(0u, buf[name.size()]);
+    EXPECT_EQ(static_cast<SQLSMALLINT>(name.size() * sizeof(uint32_t)), length);
+}
+#else
+TEST_F(ErrorHandlingTest, GetInfo_CutValueIsATerminatedPrefixWithARecord) {
+    const std::string name = DRIVER_NAME;
+    std::vector<char> buf(64, 'X');
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, buf.data(), 5, &length));
+    EXPECT_EQ(name.substr(0, 4), std::string(buf.data()));
+    for (size_t i = 5; i < buf.size(); i++) {
+        EXPECT_EQ('X', buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(static_cast<SQLSMALLINT>(name.size()), length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("01004", dbc_->err->sqlstate);
+}
+#endif
+
+// SQL_ASYNC_DBC_FUNCTIONS is an SQLUINTEGER, and the call replaces an earlier record of the wrapper.
+TEST_F(ErrorHandlingTest, GetInfo_AsyncDbcFunctionsIsAnSqlUinteger) {
+    dbc_->err = std::make_unique<ErrInfo>("An earlier call", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+    SQLUINTEGER value = 0xFFFFFFFF;
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_ASYNC_DBC_FUNCTIONS, &value, sizeof(value), &length));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_ASYNC_DBC_CAPABLE), value);
+    EXPECT_EQ(static_cast<SQLSMALLINT>(sizeof(SQLUINTEGER)), length);
+    EXPECT_FALSE(dbc_->err);
+}
