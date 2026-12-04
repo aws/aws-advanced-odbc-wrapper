@@ -231,6 +231,10 @@ SQLRETURN LimitlessRouterService::EstablishConnection(std::shared_ptr<BasePlugin
 
 void LimitlessRouterService::StartMonitoring(DBC* dbc, const std::shared_ptr<DialectLimitless> &dialect)
 {
+    // A reused connection handle connects again through the same service, which already holds its monitor
+    if (!router_monitor_key_.empty()) {
+        return;
+    }
     const std::map<std::string, std::string> conn_attr = dbc->conn_attr;
     // Routers belong to the cluster, so connections sharing a cluster ID share one monitor
     router_monitor_key_ = MapUtils::GetStringValue(conn_attr, KEY_CLUSTER_ID, "");

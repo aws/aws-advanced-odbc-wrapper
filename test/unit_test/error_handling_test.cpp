@@ -494,6 +494,17 @@ TEST_F(ErrorHandlingTest, Connect_KeepsNameLengthCharactersOfANonAsciiName) {
     EXPECT_EQ("J\xC3\xBCrgen", dbc_->conn_attr[KEY_DB_USERNAME]);
 }
 #endif // UNICODE
+
+// A reused handle starts from the DSN it is given: a value an earlier connect left, such as a user name or a host a
+// plugin wrote, doesn't win over the DSN's or carry over.
+TEST_F(ErrorHandlingTest, Connect_ReusedHandle_StartsFromItsArguments) {
+    dbc_->conn_attr = {{KEY_DB_USERNAME, "first_user"}, {KEY_SERVER, "first.example.com"}};
+    std::vector<SQLTCHAR> dsn = AppString("dsn-with-uid");
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLConnect(dbc_, dsn.data(), SQL_NTS, nullptr, 0, nullptr, 0));
+    EXPECT_EQ("app_user", dbc_->conn_attr[KEY_DB_USERNAME]);
+    EXPECT_FALSE(dbc_->conn_attr.contains(KEY_SERVER));
+}
 #endif // _WIN32
 
 #ifdef UNICODE
