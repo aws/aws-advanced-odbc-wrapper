@@ -46,20 +46,7 @@ void OdbcHelper::Disconnect(DBC* dbc) {
             }
         }
         // and underlying descriptors
-        const std::list<DESC*> desc_list = dbc->desc_list;
-        for (DESC* desc : desc_list) {
-            const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
-            try {
-                if (desc->wrapped_desc) {
-                    RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(this->lib_loader_, RdsFuncNames::FreeHandle,
-                        SQL_HANDLE_DESC, desc->wrapped_desc
-                    );
-                    desc->wrapped_desc = SQL_NULL_HDESC;
-                }
-            } catch (const std::exception& ex) {
-                LOG(ERROR) << "Exception while cleaning up descriptors for disconnects: " << ex.what();
-            }
-        }
+        FreeWrappedDescs(this->lib_loader_, dbc);
         if (dbc->wrapped_dbc) {
             try {
                 RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(this->lib_loader_, RdsFuncNames::Disconnect,
@@ -69,6 +56,23 @@ void OdbcHelper::Disconnect(DBC* dbc) {
             } catch (const std::exception& ex) {
                 LOG(ERROR) << "Exception while disconnecting: " << ex.what();
             }
+        }
+    }
+}
+
+void OdbcHelper::FreeWrappedDescs(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC* dbc) {
+    const std::list<DESC*> desc_list = dbc->desc_list;
+    for (DESC* desc : desc_list) {
+        const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
+        try {
+            if (desc->wrapped_desc) {
+                RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                    SQL_HANDLE_DESC, desc->wrapped_desc
+                );
+                desc->wrapped_desc = SQL_NULL_HDESC;
+            }
+        } catch (const std::exception& ex) {
+            LOG(ERROR) << "Exception while cleaning up descriptors for disconnects: " << ex.what();
         }
     }
 }
