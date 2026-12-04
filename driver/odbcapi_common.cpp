@@ -274,7 +274,6 @@ SQLRETURN SQL_API SQLBindCol(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
-
         SQLPOINTER bind_ptr = TargetValuePtr;
         #if UNICODE && !defined(_WIN32)
         SQLLEN bind_len = BufferLength;
@@ -289,6 +288,9 @@ SQLRETURN SQL_API SQLBindCol(
             && TargetValuePtr != nullptr && TargetType == SQL_C_TCHAR && BufferLength >= 0;
         BoundColBuffer new_buffer;
         if (intercepted) {
+            if (RDS_RefuseCopiedBinding(stmt, true, "SQLBindCol")) {
+                return SQL_ERROR;
+            }
             const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
             const size_t local_buf_size = use_4_base
                 ? static_cast<size_t>(BufferLength) * 2
@@ -350,7 +352,6 @@ SQLRETURN SQL_API SQLBindParameter(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
-
         SQLPOINTER bind_ptr = ParameterValuePtr;
         #if UNICODE && !defined(_WIN32)
         SQLLEN bind_len = BufferLength;
@@ -367,6 +368,9 @@ SQLRETURN SQL_API SQLBindParameter(
         const bool intercepted = wide && (ParameterValuePtr != nullptr || is_data_at_exec);
         BoundParamBuffer new_buffer;
         if (intercepted) {
+            if (RDS_RefuseCopiedBinding(stmt, false, "SQLBindParameter")) {
+                return SQL_ERROR;
+            }
             new_buffer.param_number = ParameterNumber;
             new_buffer.input_output_type = InputOutputType;
             new_buffer.value_type = ValueType;
@@ -429,6 +433,12 @@ SQLRETURN SQL_API SQLBulkOperations(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        // The base driver would add, update, delete or fetch rows through the copies of the SQL_C_WCHAR columns.
+        if (RDS_HasOneRowCopies(stmt, true)) {
+            return RDS_WcharCopiesError(stmt, "SQLBulkOperations", "A bulk operation");
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBulkOperations>(env->driver_lib_loader, RdsFuncNames::BulkOperations,
             stmt->wrapped_stmt, Operation
         );
@@ -1257,6 +1267,12 @@ SQLRETURN SQL_API SQLParamOptions(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        // Crow is the parameter set size.
+        if (RDS_RefuseMultiRowWithCopies(stmt, SQL_ATTR_PARAMSET_SIZE, Crow, "SQLParamOptions")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLParamOptions>(env->driver_lib_loader, RdsFuncNames::ParamOptions,
             stmt->wrapped_stmt, Crow, FetchOffsetPtr
         );
@@ -1464,6 +1480,12 @@ SQLRETURN SQL_API SQLSetPos(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        // The base driver would read or write the row through the column copies, not the app's buffers.
+        if ((Operation == SQL_UPDATE || Operation == SQL_ADD || Operation == SQL_REFRESH) && RDS_HasOneRowCopies(stmt, true)) {
+            return RDS_WcharCopiesError(stmt, "SQLSetPos", "SQL_UPDATE, SQL_ADD or SQL_REFRESH");
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetPos>(env->driver_lib_loader, RdsFuncNames::SetPos,
             stmt->wrapped_stmt, RowNumber, Operation, LockType
         );
@@ -1495,6 +1517,11 @@ SQLRETURN SQL_API SQLSetScrollOptions(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        if (RDS_RefuseMultiRowWithCopies(stmt, SQL_ROWSET_SIZE, RowsetSize, "SQLSetScrollOptions")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetScrollOptions>(env->driver_lib_loader, RdsFuncNames::SetScrollOptions,
             stmt->wrapped_stmt, Concurrency, KeysetSize, RowsetSize
         );
@@ -1521,6 +1548,11 @@ SQLRETURN SQL_API SQLSetStmtOption(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        if (RDS_RefuseMultiRowWithCopies(stmt, Option, Param, "SQLSetStmtOption")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtOption>(env->driver_lib_loader, RdsFuncNames::SetStmtOption,
             stmt->wrapped_stmt, Option, Param
         );
