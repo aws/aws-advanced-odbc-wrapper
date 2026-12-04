@@ -1429,7 +1429,14 @@ SQLRETURN RDS_SQLExecDirect(
         // The bound character parameters, as for SQLExecute.
         RDS_ConvertBoundParamBuffersBeforeExecute(stmt);
 #endif
-        return dbc->plugin_head->Execute(StatementHandle, stmt_text, text_length);
+        const SQLRETURN ret = dbc->plugin_head->Execute(StatementHandle, stmt_text, text_length);
+#if UNICODE && !defined(_WIN32)
+        stmt->execute_needs_data = ret == SQL_NEED_DATA;
+        if (SQL_SUCCEEDED(ret)) {
+            return RDS_ConvertBoundParamBuffersAfterExecute(stmt, ret, "SQLExecDirect");
+        }
+#endif
+        return ret;
     }
 
     LOG(ERROR) << "Cannot execute without an open connection";

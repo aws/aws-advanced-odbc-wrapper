@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "../../driver/driver.h"
 #include "../../driver/odbcapi.h"
@@ -32,6 +33,8 @@
 
 #if UNICODE && !defined(_WIN32)
 namespace {
+    const std::string EMOJI = "\xF0\x9F\x98\x80";  // U+1F600, outside the BMP
+
     struct BaseBinding {
         SQLSMALLINT type = 0;
         SQLSMALLINT io_type = SQL_PARAM_INPUT;
@@ -41,7 +44,8 @@ namespace {
     };
 
     // What the base driver has bound, what it read from the input parameters when the statement last ran (as UTF-8),
-    // and the value it writes into the output parameters.
+    // the values it writes into the output parameters and the columns, and whether it has asked for the
+    // data-at-execution parameter's data.
     struct FakeBase {
         bool four_byte = false;
         std::map<SQLUSMALLINT, BaseBinding> columns;
@@ -49,6 +53,8 @@ namespace {
         std::map<SQLUSMALLINT, std::string> read;
         std::map<SQLUSMALLINT, SQLLEN> read_indicator;
         std::string output;
+        std::string column_value;
+        bool data_asked = false;
     };
     FakeBase g_base;
 
@@ -94,6 +100,45 @@ namespace {
         return ret;
     }
 
+    SQLPOINTER DataAtExecParam() {
+        for (const auto& [number, param] : g_base.params) {
+            if (param.indicator != nullptr && *param.indicator == SQL_DATA_AT_EXEC) {
+                return param.value;
+            }
+        }
+        return nullptr;
+    }
+
+    // With a data-at-execution parameter, an execute waits for its data.
+    SQLRETURN StartStatement() {
+        if (DataAtExecParam() != nullptr) {
+            g_base.data_asked = false;
+            return SQL_NEED_DATA;
+        }
+        return RunStatement();
+    }
+
+    // Asks for the data once, then runs the statement.
+    SQLRETURN FakeParamData(SQLHSTMT /*stmt*/, SQLPOINTER* value) {
+        if (!g_base.data_asked) {
+            g_base.data_asked = true;
+            *value = DataAtExecParam();
+            return SQL_NEED_DATA;
+        }
+        return RunStatement();
+    }
+
+    // Data at execution of its own.
+    SQLRETURN FakeSetPos(SQLHSTMT /*stmt*/, SQLSETPOSIROW /*row*/, SQLUSMALLINT /*operation*/, SQLUSMALLINT /*lock*/) {
+        g_base.data_asked = false;
+        return SQL_NEED_DATA;
+    }
+
+    SQLRETURN FakeBulkOperations(SQLHSTMT /*stmt*/, SQLSMALLINT /*operation*/) {
+        g_base.data_asked = false;
+        return SQL_NEED_DATA;
+    }
+
     SQLRETURN FakeBindCol(SQLHSTMT /*stmt*/, SQLUSMALLINT column, SQLSMALLINT type, SQLPOINTER value, SQLLEN length,
                           SQLLEN* indicator) {
         g_base.columns[column] = {.type = type, .value = value, .buffer_length = length, .indicator = indicator};
@@ -109,14 +154,24 @@ namespace {
     }
 
     SQLRETURN FakeExecute(SQLHSTMT /*stmt*/) {
-        return RunStatement();
+        return StartStatement();
     }
 
     SQLRETURN FakeExecDirect(SQLHSTMT /*stmt*/, SQLTCHAR* /*text*/, SQLINTEGER /*length*/) {
-        return RunStatement();
+        return StartStatement();
     }
 
     SQLRETURN FakeFetch(SQLHSTMT /*stmt*/) {
+        SQLRETURN ret = SQL_SUCCESS;
+        for (const auto& [number, column] : g_base.columns) {
+            if (column.type == SQL_C_WCHAR && WriteBaseValue(g_base.column_value, column) != SQL_SUCCESS) {
+                ret = SQL_SUCCESS_WITH_INFO;
+            }
+        }
+        return ret;
+    }
+
+    SQLRETURN FakePutData(SQLHSTMT /*stmt*/, SQLPOINTER /*data*/, SQLLEN /*length*/) {
         return SQL_SUCCESS;
     }
 
@@ -135,6 +190,10 @@ namespace {
                 {RdsFuncNames::Execute, AsFuncHandle(&FakeExecute)},
                 {RdsFuncNames::ExecDirect, AsFuncHandle(&FakeExecDirect)},
                 {RdsFuncNames::Fetch, AsFuncHandle(&FakeFetch)},
+                {RdsFuncNames::PutData, AsFuncHandle(&FakePutData)},
+                {RdsFuncNames::ParamData, AsFuncHandle(&FakeParamData)},
+                {RdsFuncNames::SetPos, AsFuncHandle(&FakeSetPos)},
+                {RdsFuncNames::BulkOperations, AsFuncHandle(&FakeBulkOperations)},
             };
             const auto found = FUNCTIONS.find(name);
             return found != FUNCTIONS.end() ? found->second : nullptr;
@@ -144,6 +203,22 @@ namespace {
     // The text the wrapper wrote into an app's buffer, to its NUL.
     std::string AppText(void* buffer, bool four_byte_app) {
         return ConvertUserAppToUTF8(four_byte_app, static_cast<SQLTCHAR*>(buffer), SQL_NTS);
+    }
+
+    // A value the base driver writes, the app's BufferLength, and what the app gets.
+    struct ValueCase {
+        std::string value;
+        SQLLEN buffer_length;
+        std::string expected;
+        SQLLEN expected_length;
+        SQLRETURN expected_ret;
+    };
+
+    // For a 4-byte app: 7 code points (8 UTF-16 units) fill its 32 bytes with a NUL, and its 16 bytes cut "abcdef",
+    // whole in the wrapper's copy, to "abc" with 01004.
+    std::vector<ValueCase> FourByteAppCases() {
+        return {{"abcdef" + EMOJI, 32, "abcdef" + EMOJI, 28, SQL_SUCCESS},
+                {"abcdef", 16, "abc", 24, SQL_SUCCESS_WITH_INFO}};
     }
 }  // namespace
 
@@ -273,4 +348,126 @@ TEST_F(WcharBindingTest, MatchedWidths_BindTheAppsBuffersAsTheyAre) {
     EXPECT_EQ("abc", g_base.read[1]);
 }
 
+// A 4-byte app's bound column fills its buffer in whole code points with a NUL and gets the whole value's length in
+// its bytes. It was cut at 3 code points (the room was counted in UTF-16 units), its length was its UTF-16 units times
+// 4, and a cut returned SQL_SUCCESS.
+TEST_F(WcharBindingTest, BoundColumn_FourByteApp_FillsTheBufferAndReportsTheCut) {
+    UseWidths(true, false);
+    for (const ValueCase& c : FourByteAppCases()) {
+        g_base.column_value = c.value;
+        std::u32string target(8, U'Z');
+        SQLLEN length = 0;
+        ASSERT_EQ(SQL_SUCCESS, SQLBindCol(&stmt_, 1, SQL_C_WCHAR, target.data(), c.buffer_length, &length));
+        EXPECT_EQ(c.expected_ret, SQLFetch(&stmt_)) << c.value;
+        EXPECT_EQ(c.expected, AppText(target.data(), true)) << c.value;
+        EXPECT_EQ(c.expected_length, length) << c.value;
+    }
+    ASSERT_NE(nullptr, stmt_.err);
+    EXPECT_EQ("01004", stmt_.err->sqlstate);
+}
+
+// A 2-byte app's column over a 4-byte base driver is bound with the copy's size: with the app's 16 bytes the base
+// driver had room for 3 of its characters where the app's buffer holds 7. A value the base driver cut in the copy gets
+// its whole length: "abcdef" is 12 bytes for the app, not the 2 of the "a" its 4 bytes hold, and a BufferLength of 0
+// gets 6 bytes for "abc", not the base driver's 12. The base driver's warning is its own.
+TEST_F(WcharBindingTest, BoundColumn_TwoByteAppFourByteBase_BoundWithTheCopysSizeAndGetsTheWholeLength) {
+    UseWidths(false, true);
+    for (const ValueCase& c : {ValueCase{"abcdefg", 16, "abcdefg", 14, SQL_SUCCESS},
+                               ValueCase{"abcdef", 4, "a", 12, SQL_SUCCESS_WITH_INFO},
+                               ValueCase{"abc", 0, "ZZZZZZZZ", 6, SQL_SUCCESS_WITH_INFO}}) {
+        g_base.column_value = c.value;
+        std::u16string target(8, u'Z');
+        SQLLEN length = 0;
+        ASSERT_EQ(SQL_SUCCESS, SQLBindCol(&stmt_, 1, SQL_C_WCHAR, target.data(), c.buffer_length, &length));
+        EXPECT_EQ(c.expected_ret, SQLFetch(&stmt_)) << c.value;
+        EXPECT_EQ(c.expected, AppText(target.data(), false)) << c.value;
+        EXPECT_EQ(c.expected_length, length) << c.value;
+    }
+    EXPECT_EQ(nullptr, stmt_.err);
+}
+
+// Text outside the BMP from a 4-byte base driver comes back whole: the conversion to UTF-16 had room for as many units
+// as the base driver's code points, and U+1F600 U+1F600 "b" came back as U+1F600.
+TEST_F(WcharBindingTest, BoundColumn_TwoByteAppFourByteBase_ValueOutsideTheBmpComesBackWhole) {
+    UseWidths(false, true);
+    g_base.column_value = EMOJI + EMOJI + "b";
+    std::u16string target(16, u'Z');
+    SQLLEN length = 0;
+    ASSERT_EQ(SQL_SUCCESS, SQLBindCol(&stmt_, 1, SQL_C_WCHAR, target.data(), 32, &length));
+    EXPECT_EQ(SQL_SUCCESS, SQLFetch(&stmt_));
+    EXPECT_EQ(g_base.column_value, AppText(target.data(), false));
+    EXPECT_EQ(10, length);
+}
+
+// An output parameter comes back as a bound column does, after SQLExecute and after SQLExecDirect, which didn't copy
+// it back.
+TEST_F(WcharBindingTest, BoundParameter_FourByteApp_OutputFillsTheBufferAfterExecuteAndExecDirect) {
+    UseWidths(true, false);
+    std::u32string text = U"{call p(?)}";
+    for (const bool direct : {false, true}) {
+        for (const ValueCase& c : FourByteAppCases()) {
+            g_base.output = c.value;
+            std::u32string out(8, U'Z');
+            SQLLEN indicator = 0;
+            ASSERT_EQ(SQL_SUCCESS, SQLBindParameter(&stmt_, 1, SQL_PARAM_OUTPUT, SQL_C_WCHAR, SQL_VARCHAR, 10, 0,
+                                                    out.data(), c.buffer_length, &indicator));
+            const SQLRETURN ret = direct ? RDS_SQLExecDirect(&stmt_, reinterpret_cast<SQLTCHAR*>(text.data()), SQL_NTS)
+                                         : SQLExecute(&stmt_);
+            EXPECT_EQ(c.expected_ret, ret) << direct << c.value;
+            EXPECT_EQ(c.expected, AppText(out.data(), true)) << direct << c.value;
+            EXPECT_EQ(c.expected_length, indicator) << direct << c.value;
+        }
+    }
+}
+
+// An output parameter bound with a BufferLength of 0, for its length: the base driver gets a copy with room for one of
+// its characters and a NUL, the app's buffer gets nothing, and the length is in the app's bytes (it was the base
+// driver's).
+TEST_F(WcharBindingTest, BoundParameter_TwoByteAppFourByteBase_OutputWithZeroBufferLengthGetsItsLength) {
+    UseWidths(false, true);
+    g_base.output = "abc";
+    std::u16string out = u"Z";
+    SQLLEN indicator = 0;
+    ASSERT_EQ(SQL_SUCCESS, SQLBindParameter(&stmt_, 1, SQL_PARAM_OUTPUT, SQL_C_WCHAR, SQL_VARCHAR, 10, 0, out.data(), 0,
+                                            &indicator));
+    ASSERT_TRUE(SQL_SUCCEEDED(SQLExecute(&stmt_)));
+    EXPECT_EQ(u"Z", out);
+    EXPECT_EQ(6, indicator);
+}
+
+// With another parameter's data at execution, the output parameter comes back after the SQLParamData that runs the
+// statement; SQLExecute returns SQL_NEED_DATA, and only it copied back. The SQLParamData of SQLSetPos's or
+// SQLBulkOperations's own data at execution copies nothing back, also after an execute's SQL_NEED_DATA was left (in an
+// app the driver manager's SQLCancel and a new cursor come between them).
+TEST_F(WcharBindingTest, BoundParameter_OutputCopiedBackAfterTheParamDataThatRunsTheStatement) {
+    UseWidths(true, false);
+    g_base.output = "out";
+    std::u32string token = U"T";
+    SQLLEN token_indicator = SQL_DATA_AT_EXEC;
+    std::u32string out(8, U'Z');
+    SQLLEN indicator = 0;
+    ASSERT_EQ(SQL_SUCCESS, SQLBindParameter(&stmt_, 1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_VARCHAR, 10, 0, token.data(),
+                                            8, &token_indicator));
+    ASSERT_EQ(SQL_SUCCESS, SQLBindParameter(&stmt_, 2, SQL_PARAM_OUTPUT, SQL_C_WCHAR, SQL_VARCHAR, 10, 0, out.data(),
+                                            32, &indicator));
+    ASSERT_EQ(SQL_NEED_DATA, SQLExecute(&stmt_));
+    SQLPOINTER asked = nullptr;
+    ASSERT_EQ(SQL_NEED_DATA, SQLParamData(&stmt_, &asked));
+    EXPECT_EQ(static_cast<SQLPOINTER>(token.data()), asked);
+    std::u32string data = U"in";
+    ASSERT_EQ(SQL_SUCCESS, SQLPutData(&stmt_, data.data(), 8));
+    ASSERT_EQ(SQL_SUCCESS, SQLParamData(&stmt_, &asked));
+    EXPECT_EQ("out", AppText(out.data(), true));
+    EXPECT_EQ(12, indicator);
+
+    for (const bool set_pos : {true, false}) {
+        out.assign(8, U'Z');
+        ASSERT_EQ(SQL_NEED_DATA, SQLExecute(&stmt_));
+        ASSERT_EQ(SQL_NEED_DATA, set_pos ? SQLSetPos(&stmt_, 1, SQL_UPDATE, SQL_LOCK_NO_CHANGE)
+                                         : SQLBulkOperations(&stmt_, SQL_ADD));
+        ASSERT_EQ(SQL_NEED_DATA, SQLParamData(&stmt_, &asked));
+        ASSERT_EQ(SQL_SUCCESS, SQLParamData(&stmt_, &asked));
+        EXPECT_EQ(std::u32string(8, U'Z'), out) << set_pos;
+    }
+}
 #endif
