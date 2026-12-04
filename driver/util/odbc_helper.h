@@ -37,6 +37,9 @@ public:
     virtual void Disconnect(SQLHDBC *hdbc);
     virtual void DisconnectAndFree(SQLHDBC *hdbc);
     static void InvalidateImplicitDescriptors(STMT *stmt);
+    // Frees the base descriptors of the descriptors the app allocated on the connection and nulls them; the DESCs stay
+    // the app's (SetWrappedAppDesc gives one a new base descriptor). The caller holds dbc->lock.
+    static void FreeWrappedDescs(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC *dbc);
     // Makes desc the base statement's ARD or APD (attribute is SQL_ATTR_APP_ROW_DESC or SQL_ATTR_APP_PARAM_DESC): its
     // base descriptor, allocated first if it has none, or the base statement's implicit one for nullptr. The caller
     // holds stmt->lock, and the statement has a base handle.

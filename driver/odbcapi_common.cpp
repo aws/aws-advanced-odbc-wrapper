@@ -782,6 +782,9 @@ SQLRETURN SQL_API SQLDisconnect(
         if (!HasWrappedHandle(dbc)) {
             return SQL_INVALID_HANDLE;
         }
+        // The app's descriptors lose their base descriptors first, as OdbcHelper::Disconnect does: psqlODBC before
+        // 18.00.0002 frees them in its SQLDisconnect, so freeing the descriptors the app left would free them again.
+        OdbcHelper::FreeWrappedDescs(env->driver_lib_loader, dbc);
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(env->driver_lib_loader, RdsFuncNames::Disconnect,
             dbc->wrapped_dbc
         );
