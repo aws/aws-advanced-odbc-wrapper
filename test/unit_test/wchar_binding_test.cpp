@@ -29,6 +29,7 @@
 #include "../../driver/odbcapi.h"
 #include "../../driver/odbcapi_rds_helper.h"
 #include "../../driver/plugin/default_plugin.h"
+#include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -332,7 +333,7 @@ protected:
         chain_ = std::make_unique<DefaultPlugin>(&dbc_);
         dbc_.plugin_head = chain_.get();
         stmt_.dbc = &dbc_;
-        stmt_.wrapped_stmt = &base_stmt_;
+        OdbcHelper::SetWrappedStmt(&stmt_, &base_stmt_);
         desc_.dbc = &dbc_;
         desc_.wrapped_desc = &base_stmt_;
     }

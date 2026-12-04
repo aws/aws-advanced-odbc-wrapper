@@ -16,6 +16,7 @@
 
 #include "../driver.h"
 #include "../odbcapi.h"
+#include "../odbcapi_rds_helper.h"
 #include "../util/connection_string_helper.h"
 #include "../util/logger_wrapper.h"
 #include "../util/odbc_helper.h"
@@ -197,9 +198,12 @@ SQLRETURN DefaultPlugin::Execute(
     // Allocate wrapped handle if NULL
     if (!stmt->wrapped_stmt) {
         if (dbc->wrapped_dbc) {
+            // Stored through dbc->base_handles, as SQLCancel reads it without the statement's lock
+            SQLHSTMT wrapped_stmt = SQL_NULL_HSTMT;
             res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLAllocHandle>(env->driver_lib_loader, RdsFuncNames::AllocHandle,
-                SQL_HANDLE_STMT, dbc->wrapped_dbc, &stmt->wrapped_stmt
+                SQL_HANDLE_STMT, dbc->wrapped_dbc, &wrapped_stmt
             );
+            OdbcHelper::SetWrappedStmt(stmt, wrapped_stmt);
             if (!SQL_SUCCEEDED(res.fn_result) || !stmt->wrapped_stmt) {
                 LOG(ERROR) << "Unable to allocate underlying STMT";
                 ClearError(stmt);
@@ -227,10 +231,7 @@ SQLRETURN DefaultPlugin::Execute(
                 if (!SQL_SUCCEEDED(res.fn_result)) {
                     // Not run on the implicit one: drop the base statement, so the next call tries again
                     LOG(ERROR) << "Unable to set the statement's explicit descriptor " << attribute;
-                    RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(env->driver_lib_loader, RdsFuncNames::FreeHandle,
-                        SQL_HANDLE_STMT, stmt->wrapped_stmt
-                    );
-                    stmt->wrapped_stmt = SQL_NULL_HSTMT;
+                    OdbcHelper::FreeWrappedStmt(env->driver_lib_loader, stmt);
                     ClearError(stmt);
                     stmt->err = std::make_unique<ErrInfo>("Unable to set the statement's explicit descriptor", ERR_UNDERLYING_HANDLE_NULL);
                     return SQL_ERROR;
@@ -262,13 +263,20 @@ SQLRETURN DefaultPlugin::Execute(
 #endif
     }
 
+    // Canceled before reaching the base driver: don't run it. From here a cancel goes to the base driver.
+    if (!stmt->cancel.EnterBaseDriver()) {
+        return RDS_StatementCanceled(stmt);
+    }
+
     if (query.empty()) {
         res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLExecute>(env->driver_lib_loader, RdsFuncNames::Execute,
             stmt->wrapped_stmt
         );
     } else {
-        res = this->odbc_helper_->ExecDirect(&stmt->wrapped_stmt, query);
+        const SQLHSTMT wrapped_stmt = stmt->wrapped_stmt;
+        res = this->odbc_helper_->ExecDirect(&wrapped_stmt, query);
     }
+    stmt->cancel.LeaveBaseDriver();
 
     // Supports checking for transaction changes only if it was a direct execute
     if (SQL_SUCCEEDED(res.fn_result) && !query.empty()) {

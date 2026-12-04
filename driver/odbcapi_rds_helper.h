@@ -66,6 +66,14 @@ SQLRETURN RDS_FreeStmt(
     SQLHSTMT       StatementHandle,
     SQLUSMALLINT   Option);
 
+// SQLCancel and SQLCancelHandle on a statement, also from another thread while a call runs on it.
+SQLRETURN RDS_SQLCancel(
+    SQLHSTMT       StatementHandle);
+
+// The answer of a call that SQLCancel stopped before its statement ran: SQL_ERROR with HY008.
+SQLRETURN RDS_StatementCanceled(
+    SQLHSTMT       StatementHandle);
+
 SQLRETURN RDS_GetConnectAttr(
     SQLHDBC        ConnectionHandle,
     SQLINTEGER     Attribute,

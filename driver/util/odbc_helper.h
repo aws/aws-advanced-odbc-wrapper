@@ -54,6 +54,14 @@ public:
     virtual void Disconnect(SQLHDBC *hdbc);
     virtual void DisconnectAndFree(SQLHDBC *hdbc);
     static void InvalidateImplicitDescriptors(STMT *stmt);
+    // Stores or nulls a statement's base handle through dbc->base_handles (see STMT::wrapped_stmt).
+    static void SetWrappedStmt(STMT *stmt, SQLHSTMT wrapped_stmt);
+    // Nulls the base handle, if there is one, and frees it now, or when an SQLCancel using it returns.
+    static void FreeWrappedStmt(const std::shared_ptr<RdsLibLoader>& lib_loader, STMT *stmt);
+    // Nulls and frees the base handles of the connection's statements and explicit descriptors, and disconnects (with
+    // free_base_dbc also frees) the base connection it returns: now, or after a pending SQLCancel. The caller holds
+    // dbc->lock.
+    static SQLHDBC ReleaseBaseHandles(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC *dbc, bool free_base_dbc);
     // Frees the base descriptors of the descriptors the app allocated on the connection and nulls them; the DESCs stay
     // the app's (SetWrappedAppDesc gives one a new base descriptor). The caller holds dbc->lock.
     static void FreeWrappedDescs(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC *dbc);
