@@ -372,6 +372,7 @@ SQLRETURN RDS_SQLGetEnvAttr(
     ENV* env = static_cast<ENV*>(EnvironmentHandle);
 
     const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+    ClearError(env);
 
     if (env->attr_map.contains(Attribute)) {
         const std::pair<SQLPOINTER, SQLINTEGER> value_pair = env->attr_map.at(Attribute);
@@ -390,7 +391,24 @@ SQLRETURN RDS_SQLGetEnvAttr(
         }
         return SQL_SUCCESS;
     }
-    return SQL_ERROR;
+    // Not set: the ODBC default of an attribute that has one. SQL_ATTR_ODBC_VERSION has none: the app sets it first.
+    switch (Attribute) {
+        // SQL_CP_OFF and SQL_CP_STRICT_MATCH, which are the same value
+        case SQL_ATTR_CONNECTION_POOLING:
+        case SQL_ATTR_CP_MATCH:
+            static_assert(SQL_CP_OFF == SQL_CP_STRICT_MATCH);
+            *(static_cast<SQLUINTEGER*>(ValuePtr)) = SQL_CP_OFF;
+            return SQL_SUCCESS;
+        case SQL_ATTR_OUTPUT_NTS:
+            *(static_cast<SQLUINTEGER*>(ValuePtr)) = SQL_TRUE;
+            return SQL_SUCCESS;
+        case SQL_ATTR_ODBC_VERSION:
+            env->err = std::make_unique<ErrInfo>("SQLGetEnvAttr - SQL_ATTR_ODBC_VERSION is not set on this environment", ERR_FUNCTION_SEQUENCE_ERROR);
+            return SQL_ERROR;
+        default:
+            env->err = std::make_unique<ErrInfo>("SQLGetEnvAttr - Invalid attribute identifier", ERR_INVALID_ATTRIBUTE_OPTION_IDENTIFIER);
+            return SQL_ERROR;
+    }
 }
 
 SQLRETURN RDS_SQLEndTran(
