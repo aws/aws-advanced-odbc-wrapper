@@ -191,6 +191,32 @@ namespace {
         return in_length >= 0 ? std::string(chars, strnlen(chars, static_cast<size_t>(in_length))) : std::string(chars);
     }
 #endif
+#if UNICODE && !defined(_WIN32)
+    // Reads a 2-byte app's text as 4-byte text, no further than the 2-byte text until each code point read there is
+    // valid; "" when it can't be 4-byte text. Two or more printable 2-byte characters always give an invalid one.
+    std::string ReadAsFourByteText(SQLTCHAR* in, SQLINTEGER in_length)
+    {
+        if (in == nullptr || in_length == 0) {
+            return "";
+        }
+        const size_t two_byte_units = in_length > 0
+            ? static_cast<size_t>(in_length)
+            : UShortStrlen(reinterpret_cast<const uint16_t*>(in)) + 1;  // and its NUL
+        if (two_byte_units < 2) {
+            return "";
+        }
+        for (size_t i = 0; i < two_byte_units / 2; ++i) {
+            const char32_t cp = ReadUtf32Char(in, i);
+            if (cp == 0) {
+                break;
+            }
+            if (!Utf::IsValidCodePoint(cp)) {
+                return "";
+            }
+        }
+        return ConvertUserAppToUTF8(true, in, in_length);
+    }
+#endif
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -704,6 +730,26 @@ SQLRETURN RDS_SQLSetConnectAttr(
     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
     ClearError(dbc);
 
+    // iODBC's SQL_ATTR_APP_WCHAR_TYPE (iodbcext.h), set before each connect to the app's SQLWCHAR type, on an ANSI
+    // driver too. It is not the base driver's attribute, so it is never passed to the base driver.
+    constexpr SQLINTEGER IODBC_ATTR_APP_WCHAR_TYPE = 1061;
+    if (Attribute == IODBC_ATTR_APP_WCHAR_TYPE) {
+#if UNICODE && !defined(_WIN32)
+        // iODBC converts the text itself for a type the driver refuses.
+        constexpr SQLULEN IODBC_CP_UTF16 = 1;
+        constexpr SQLULEN IODBC_CP_UCS4 = 3;
+        const auto type = reinterpret_cast<SQLULEN>(ValuePtr);
+        if (type != IODBC_CP_UTF16 && type != IODBC_CP_UCS4) {
+            dbc->err = std::make_unique<ErrInfo>("SQLSetConnectAttr - Unsupported SQL_ATTR_APP_WCHAR_TYPE", ERR_INVALID_ATTRIBUTE_VALUE);
+            return SQL_ERROR;
+        }
+        dbc->env->use_4_bytes_user_app.store(type == IODBC_CP_UCS4);
+        dbc->app_wchar_type_known = true;
+#endif
+        // The ANSI driver gets no wide text, and Windows' SQLWCHAR is 2 bytes: any value is taken.
+        return SQL_SUCCESS;
+    }
+
     // If already connected, apply value to underlying DBC, otherwise track and apply on connect
     if (dbc->wrapped_dbc) {
 #if UNICODE
@@ -977,11 +1023,16 @@ SQLRETURN RDS_SQLConnect(
         current_utf8 = AnsiAppText(ServerName, NameLength1);
 #endif
         OdbcDsnHelper::LoadAll(current_utf8, dbc->conn_attr);
-#ifdef UNICODE
-        if (!use_4_bytes_user_app && !dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
-            current_utf8 = ConvertUserAppToUTF8(true, ServerName, NameLength1);
-            OdbcDsnHelper::LoadAll(current_utf8, dbc->conn_attr);
+#if UNICODE && !defined(_WIN32)
+        // A 4-byte app the driver manager didn't report? The 2-byte name stays when the check finds no DSN either.
+        if (!use_4_bytes_user_app && !dbc->app_wchar_type_known
+            && !dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
+            const std::string dsn_4_byte = ReadAsFourByteText(ServerName, NameLength1);
+            if (!dsn_4_byte.empty()) {
+                OdbcDsnHelper::LoadAll(dsn_4_byte, dbc->conn_attr);
+            }
             if (dbc->conn_attr.contains(KEY_DRIVER) || dbc->conn_attr.contains(KEY_DSN)) {
+                current_utf8 = dsn_4_byte;
                 use_4_bytes_user_app = true;
                 dbc->env->use_4_bytes_user_app.store(true);
             }
@@ -1173,12 +1224,14 @@ SQLRETURN RDS_SQLDriverConnect(
     ConnectionStringHelper::ParseConnectionString(conn_str_utf8, dbc->conn_attr);
 
 #if UNICODE && !defined(_WIN32)
-    if (!dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
-        dbc->conn_attr.clear();
-        const std::string conn_str_utf8_w = Convert4ByteSqlWChar(InConnectionString, StringLength1);
-        ConnectionStringHelper::ParseConnectionString(conn_str_utf8_w, dbc->conn_attr);
+    // A 4-byte app the driver manager didn't report? The 2-byte keys stay when the check finds no DSN or DRIVER either.
+    if (!dbc->app_wchar_type_known && !dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
+        const std::string conn_str_utf8_w = ReadAsFourByteText(InConnectionString, StringLength1);
+        std::map<std::string, std::string> conn_attr_w;
+        ConnectionStringHelper::ParseConnectionString(conn_str_utf8_w, conn_attr_w);
 
-        if (dbc->conn_attr.contains(KEY_DRIVER) || dbc->conn_attr.contains(KEY_DSN)) {
+        if (conn_attr_w.contains(KEY_DRIVER) || conn_attr_w.contains(KEY_DSN)) {
+            dbc->conn_attr = std::move(conn_attr_w);
             dbc->env->use_4_bytes_user_app.store(true);
         }
     }

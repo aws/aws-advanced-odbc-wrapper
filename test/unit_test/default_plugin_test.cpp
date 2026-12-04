@@ -90,6 +90,26 @@ namespace {
         return SQL_SUCCESS;
     }
 
+    // iODBC's SQL_ATTR_APP_WCHAR_TYPE and its values (iodbcext.h)
+    constexpr SQLINTEGER IODBC_ATTR_APP_WCHAR_TYPE = 1061;
+    constexpr SQLULEN IODBC_CP_UTF16 = 1;
+    constexpr SQLULEN IODBC_CP_UTF8 = 2;
+    constexpr SQLULEN IODBC_CP_UCS4 = 3;
+
+    // The attributes the base driver got. Like psqlODBC, it refuses iODBC's.
+    std::vector<SQLINTEGER> base_connect_attrs;
+
+    SQLRETURN FakeSetConnectAttr(SQLHDBC /*connection_handle*/, SQLINTEGER attribute, SQLPOINTER /*value*/,
+                                 SQLINTEGER /*string_length*/) {
+        base_connect_attrs.push_back(attribute);
+        return attribute == IODBC_ATTR_APP_WCHAR_TYPE ? SQL_ERROR : SQL_SUCCESS;
+    }
+
+    // iODBC's call before each connect
+    SQLRETURN SetAppWcharType(DBC* dbc, SQLULEN type) {
+        return RDS_SQLSetConnectAttr(dbc, IODBC_ATTR_APP_WCHAR_TYPE, reinterpret_cast<SQLPOINTER>(type), 0);
+    }
+
     // Nothing is loaded from the path; RDS_InitializeConnection only compares it with BASE_DRIVER.
     class FakeBaseDriver : public RdsLibLoader {
     public:
@@ -104,6 +124,9 @@ namespace {
             }
             if (function_name == RdsFuncNames::SetCursorName) {
                 return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetCursorName);
+            }
+            if (function_name == RdsFuncNames::SetConnectAttr) {
+                return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetConnectAttr);
             }
             return nullptr;
         }
@@ -274,3 +297,87 @@ TEST_F(DefaultPluginTest, Execute_NewBaseStatementGetsTheWholeCursorName) {
     base_reads_4_bytes = false;
 }
 #endif // UNICODE
+
+// iODBC sets its SQL_ATTR_APP_WCHAR_TYPE before each connect, on an ANSI driver too. The base driver never gets it,
+// before or after the connect, so the connect has no warning from it.
+TEST_F(DefaultPluginTest, AppWcharType_IsNeverPassedToTheBaseDriver) {
+#ifdef UNICODE
+    const SQLULEN type = IODBC_CP_UTF16;
+#else
+    const SQLULEN type = IODBC_CP_UTF8;  // the ANSI driver takes any value
+#endif
+    base_connect_attrs.clear();
+    DBC& dbc = NewHandle();
+    EXPECT_EQ(SQL_SUCCESS, SetAppWcharType(&dbc, type));
+    std::vector<SQLTCHAR> in = AppString(CONN_STR);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, in.data(), SQL_NTS, nullptr, 0, nullptr,
+                                                SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ(SQL_SUCCESS, SetAppWcharType(&dbc, type));
+    EXPECT_EQ(0, std::count(base_connect_attrs.begin(), base_connect_attrs.end(), IODBC_ATTR_APP_WCHAR_TYPE));
+}
+
+#if defined(UNICODE) && !defined(_WIN32)
+// The Unicode driver doesn't take an application's UTF-8 SQLWCHAR (HY024): iODBC then converts the text itself.
+TEST_F(DefaultPluginTest, AppWcharTypeUtf8_IsRefused) {
+    DBC& dbc = NewHandle();
+    EXPECT_EQ(SQL_ERROR, SetAppWcharType(&dbc, IODBC_CP_UTF8));
+    ASSERT_NE(nullptr, dbc.err);
+    EXPECT_EQ("HY024", dbc.err->sqlstate);
+}
+#endif
+
+#if defined(UNICODE) && !defined(_WIN32)
+// With iODBC's type, the connect reads the application's text in that width, without telling it from the text: a
+// 4-byte name not in odbc.ini and its user name, and a 2-byte one-character string followed by other text.
+TEST_F(DefaultPluginTest, AppWcharType_ConnectReadsTheAppsTextInThatWidth) {
+    DBC& dbc = NewHandle();
+    EXPECT_EQ(SQL_SUCCESS, SetAppWcharType(&dbc, IODBC_CP_UCS4));
+    std::vector<uint32_t> server = {'n', 'o', '-', 'd', 's', 'n', 0};
+    std::vector<uint32_t> user = {'b', 'o', 'b', 0};
+    EXPECT_EQ(SQL_ERROR, RDS_SQLConnect(&dbc, reinterpret_cast<SQLTCHAR*>(server.data()), SQL_NTS,
+                                        reinterpret_cast<SQLTCHAR*>(user.data()), SQL_NTS, nullptr, 0));
+    EXPECT_EQ("no-dsn", dbc.conn_attr[KEY_DSN]);
+    EXPECT_EQ("bob", dbc.conn_attr[KEY_DB_USERNAME]);
+
+    // Read as 4-byte text, "D" and what follows it would be "DSN=x".
+    DBC& dbc_2 = NewHandle();
+    EXPECT_EQ(SQL_SUCCESS, SetAppWcharType(&dbc_2, IODBC_CP_UTF16));
+    std::vector<SQLTCHAR> text = {'D', 0, 'S', 0, 'N', 0, '=', 0, 'x', 0, 0, 0};
+    EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(&dbc_2, nullptr, text.data(), SQL_NTS, nullptr, 0, nullptr,
+                                              SQL_DRIVER_NOPROMPT));
+    EXPECT_FALSE(env_.use_4_bytes_user_app.load());
+    EXPECT_FALSE(dbc_2.conn_attr.contains(KEY_DSN));
+}
+
+// Without iODBC's type, the connect checks whether a 2-byte application's text is 4-byte text with no DSN or DRIVER
+// found. The check reads no further than the text (ASan shows a read past it), and the application's own name or keys
+// stay. Length 0 is no text.
+TEST_F(DefaultPluginTest, ConnectAndDriverConnect_TwoByteApp_FourByteCheckKeepsTheAppsText) {
+    for (const bool nts : {false, true}) {
+        SCOPED_TRACE(nts ? "SQL_NTS" : "explicit length");
+        std::vector<uint16_t> server = ConvertUTF8ToUTF16("no-dsn");
+        std::vector<uint16_t> text = ConvertUTF8ToUTF16("SERVER=host;UID=bob");
+        if (!nts) {
+            server.pop_back();
+            text.pop_back();
+        }
+        server.shrink_to_fit();
+        text.shrink_to_fit();
+        DBC& dbc = NewHandle();
+        EXPECT_EQ(SQL_ERROR, RDS_SQLConnect(&dbc, reinterpret_cast<SQLTCHAR*>(server.data()), nts ? SQL_NTS : 6,
+                                            nullptr, 0, nullptr, 0));
+        EXPECT_EQ("no-dsn", dbc.conn_attr[KEY_DSN]);
+        DBC& dbc_2 = NewHandle();
+        EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(&dbc_2, nullptr, reinterpret_cast<SQLTCHAR*>(text.data()),
+                                                  nts ? SQL_NTS : 19, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+        EXPECT_EQ("host", dbc_2.conn_attr[KEY_SERVER]);
+        EXPECT_EQ("bob", dbc_2.conn_attr[KEY_DB_USERNAME]);
+        EXPECT_FALSE(env_.use_4_bytes_user_app.load());
+    }
+    std::vector<uint32_t> text = {'D', 'S', 'N', '=', 'x', 0};
+    DBC& dbc = NewHandle();
+    EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(&dbc, nullptr, reinterpret_cast<SQLTCHAR*>(text.data()), 0, nullptr, 0,
+                                              nullptr, SQL_DRIVER_NOPROMPT));
+    EXPECT_FALSE(dbc.conn_attr.contains(KEY_DSN));
+}
+#endif
