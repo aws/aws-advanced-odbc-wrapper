@@ -291,7 +291,10 @@ SQLRETURN RDS_AllocStmt(
     stmt->imp_param_desc->dbc = dbc;
     stmt->imp_param_desc->stmt = stmt;
 
-    dbc->stmt_list.emplace_back(stmt);
+    {
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        dbc->stmt_list.emplace_back(stmt);
+    }
 
     return SQL_SUCCESS;
 }
@@ -324,7 +327,10 @@ SQLRETURN RDS_AllocDesc(
     }
     *DescriptorHandlePointer = desc;
 
-    dbc->desc_list.emplace_back(desc);
+    {
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        dbc->desc_list.emplace_back(desc);
+    }
 
     return SQL_SUCCESS;
 }
