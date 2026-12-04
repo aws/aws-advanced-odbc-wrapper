@@ -566,3 +566,33 @@ TEST_F(DescriptorTest, NewBaseStatementWithoutItsExplicitDescriptorIsDropped) {
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, ard));
     Disconnect(dbc);
 }
+
+// SQLAllocHandle adds a statement or a descriptor to the connection's list under the connection's lock, as
+// SQLFreeHandle and failover use the lists, so threads sharing a connection don't race on them. While another thread
+// holds the lock (here, the test's), the allocation doesn't change the list and doesn't return; it did both.
+TEST_F(DescriptorTest, AllocHandleAddsToTheListsUnderTheConnectionsLock) {
+    DBC* dbc = Connect(&base_dbc_);
+    for (const SQLSMALLINT type : {SQL_HANDLE_STMT, SQL_HANDLE_DESC}) {
+        SCOPED_TRACE(type == SQL_HANDLE_STMT ? "statement" : "descriptor");
+        std::future<SQLHANDLE> allocated;
+        {
+            const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+            allocated = std::async(std::launch::async, [dbc, type] {
+                SQLHANDLE handle = SQL_NULL_HANDLE;
+                SQLAllocHandle(type, dbc, &handle);
+                return handle;
+            });
+            ASSERT_EQ(std::future_status::timeout, allocated.wait_for(std::chrono::milliseconds(100)));
+            EXPECT_TRUE(dbc->stmt_list.empty());
+            EXPECT_TRUE(dbc->desc_list.empty());
+        }
+        const SQLHANDLE handle = allocated.get();
+        if (type == SQL_HANDLE_STMT) {
+            EXPECT_EQ(std::list<STMT*>{AsStmt(handle)}, dbc->stmt_list);
+        } else {
+            EXPECT_EQ(std::list<DESC*>{AsDesc(handle)}, dbc->desc_list);
+        }
+        EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(type, handle));
+    }
+    Disconnect(dbc);
+}
