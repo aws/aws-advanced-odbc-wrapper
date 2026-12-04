@@ -463,16 +463,40 @@ TEST_F(ErrorHandlingTest, Connect_EmptyUserAndPassword_KeepTheDsnValues) {
     EXPECT_EQ("other_user", dbc_->conn_attr[KEY_DB_USERNAME]);
     EXPECT_EQ("other_user", dbc_->conn_attr[KEY_DB_PASSWORD]);
 }
-#endif
+
+#ifdef UNICODE
+// NameLength counts characters: a non-ASCII name keeps all of them, though its UTF-8 is longer than NameLength bytes.
+TEST_F(ErrorHandlingTest, Connect_KeepsNameLengthCharactersOfANonAsciiName) {
+    std::vector<SQLTCHAR> dsn = AppString("no-such-dsn");
+    std::vector<SQLTCHAR> user = AppString("J\xC3\xBCrgenX");
+
+    // No base driver to load: the connect fails after reading the names.
+    EXPECT_EQ(SQL_ERROR, RDS_SQLConnect(dbc_, dsn.data(), SQL_NTS, user.data(), 6, nullptr, 0));
+    EXPECT_EQ("J\xC3\xBCrgen", dbc_->conn_attr[KEY_DB_USERNAME]);
+}
+#endif // UNICODE
+#endif // _WIN32
+
+#ifdef UNICODE
+TEST_F(ErrorHandlingTest, SetCursorName_KeepsNameLengthCharactersOfANonAsciiName) {
+    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
+    SQLTCHAR name[] = {'c', 0xFC, 'r', 's', 'o', 'r', 'X', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetCursorName(stmt_, name, 6));
+    EXPECT_EQ("c\xC3\xBCrsor", stmt_->cursor_name);
+}
+#endif // UNICODE
 
 namespace {
 
 class ExecuteRecordingPlugin : public BasePlugin {
 public:
     bool executed = false;
+    std::string text;
 
-    SQLRETURN Execute(SQLHSTMT, SQLTCHAR*, SQLINTEGER) override {
+    SQLRETURN Execute(SQLHSTMT, SQLTCHAR* StatementText, SQLINTEGER) override {
         executed = true;
+        text = AS_UTF8_CSTR(StatementText);
         return SQL_SUCCESS;
     }
 };
@@ -491,3 +515,24 @@ TEST_F(ErrorHandlingTest, ExecDirect_ZeroTextLengthReturnsInvalidLength) {
     EXPECT_EQ("HY090", stmt_->err->sqlstate);
     EXPECT_FALSE(plugin.executed);
 }
+
+#ifndef UNICODE
+// An ANSI app's lengths count bytes, and the text is read no further: "COMMITX" with a TextLength of 6 is a COMMIT.
+TEST_F(ErrorHandlingTest, ExecDirect_AnsiChainGetsTextLengthBytes) {
+    ExecuteRecordingPlugin plugin;
+    dbc_->plugin_head = &plugin;
+    SQLTCHAR text[] = {'C', 'O', 'M', 'M', 'I', 'T', 'X', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLExecDirect(stmt_, text, 6));
+    EXPECT_EQ("COMMIT", plugin.text);
+}
+
+TEST_F(ErrorHandlingTest, DriverConnect_AnsiReadsStringLength1Bytes) {
+    std::string text = "UID=adminX";
+
+    // No base driver to load: the connect fails after parsing the string.
+    EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(dbc_, nullptr, AS_SQLTCHAR(text), 9, nullptr, 0, nullptr,
+        SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ("admin", dbc_->conn_attr[KEY_DB_USERNAME]);
+}
+#endif // UNICODE

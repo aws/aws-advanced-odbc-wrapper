@@ -178,6 +178,19 @@ namespace {
             return SQL_ERROR;
         }
     }
+
+#ifndef UNICODE
+    // An ANSI app's text: in_length bytes up to a NUL, or up to the NUL for SQL_NTS (or any length below 0). The text
+    // needn't end in a NUL, so it is never read past in_length.
+    std::string AnsiAppText(const SQLTCHAR* in, SQLINTEGER in_length)
+    {
+        if (in == nullptr) {
+            return "";
+        }
+        const char* chars = reinterpret_cast<const char*>(in);
+        return in_length >= 0 ? std::string(chars, strnlen(chars, static_cast<size_t>(in_length))) : std::string(chars);
+    }
+#endif
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -922,28 +935,26 @@ SQLRETURN RDS_SQLConnect(
 #endif
     std::string conn_str_utf8;
     std::string current_utf8;
-    size_t load_len = -1;
+    // Each name: NameLength characters (bytes in ANSI), or up to the NUL for SQL_NTS
     if (ServerName) {
         // Load input DSN followed by Base DSN retrieved from input DSN
 #ifdef UNICODE
         current_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, ServerName, NameLength1);
 #else
-        current_utf8 = reinterpret_cast<const char *>(ServerName);
+        current_utf8 = AnsiAppText(ServerName, NameLength1);
 #endif
-        load_len = NameLength1 == SQL_NTS ? current_utf8.length() : NameLength1;
-        OdbcDsnHelper::LoadAll(current_utf8.substr(0, load_len), dbc->conn_attr);
+        OdbcDsnHelper::LoadAll(current_utf8, dbc->conn_attr);
 #ifdef UNICODE
         if (!use_4_bytes_user_app && !dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
             current_utf8 = ConvertUserAppToUTF8(true, ServerName, NameLength1);
-            load_len = NameLength1 == SQL_NTS ? current_utf8.length() : NameLength1;
-            OdbcDsnHelper::LoadAll(current_utf8.substr(0, load_len), dbc->conn_attr);
+            OdbcDsnHelper::LoadAll(current_utf8, dbc->conn_attr);
             if (dbc->conn_attr.contains(KEY_DRIVER) || dbc->conn_attr.contains(KEY_DSN)) {
                 use_4_bytes_user_app = true;
                 dbc->env->use_4_bytes_user_app.store(true);
             }
         }
 #endif
-        dbc->conn_attr.insert_or_assign(KEY_DSN, current_utf8.substr(0, load_len));
+        dbc->conn_attr.insert_or_assign(KEY_DSN, current_utf8);
         conn_str_utf8 += "DSN=" + current_utf8 + ";";
     } else {
         // Error, no DSN
@@ -957,11 +968,10 @@ SQLRETURN RDS_SQLConnect(
 #ifdef UNICODE
         current_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, UserName, NameLength2);
 #else
-        current_utf8 = reinterpret_cast<const char *>(UserName);
+        current_utf8 = AnsiAppText(UserName, NameLength2);
 #endif
-        load_len = NameLength2 == SQL_NTS ? current_utf8.length() : NameLength2;
-        if (!current_utf8.substr(0, load_len).empty()) {
-            dbc->conn_attr.insert_or_assign(KEY_DB_USERNAME, current_utf8.substr(0, load_len));
+        if (!current_utf8.empty()) {
+            dbc->conn_attr.insert_or_assign(KEY_DB_USERNAME, current_utf8);
             conn_str_utf8 += "UID=" + current_utf8 + ";";
         }
     }
@@ -969,11 +979,10 @@ SQLRETURN RDS_SQLConnect(
 #ifdef UNICODE
         current_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, Authentication, NameLength3);
 #else
-        current_utf8 = reinterpret_cast<const char *>(Authentication);
+        current_utf8 = AnsiAppText(Authentication, NameLength3);
 #endif
-        load_len = NameLength3 == SQL_NTS ? current_utf8.length() : NameLength3;
-        if (!current_utf8.substr(0, load_len).empty()) {
-            dbc->conn_attr.insert_or_assign(KEY_DB_PASSWORD, current_utf8.substr(0, load_len));
+        if (!current_utf8.empty()) {
+            dbc->conn_attr.insert_or_assign(KEY_DB_PASSWORD, current_utf8);
             conn_str_utf8 += "PWD=" + current_utf8 + ";";
         }
     }
@@ -1111,7 +1120,7 @@ SQLRETURN RDS_SQLDriverConnect(
 #ifdef UNICODE
         conn_str_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, InConnectionString, StringLength1);
 #else
-        conn_str_utf8 = reinterpret_cast<const char *>(InConnectionString);
+        conn_str_utf8 = AnsiAppText(InConnectionString, StringLength1);
 #endif
     }
 
@@ -1303,10 +1312,19 @@ SQLRETURN RDS_SQLExecDirect(
         stmt_utf16 = ConvertUTF8ToUTF16(utf8);
         stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_utf16.data());
     }
+    const SQLINTEGER text_length = TextLength;
+#else
+    // The chain reads the text to its NUL, so it gets the TextLength bytes as a terminated copy, with their length.
+    std::string stmt_ansi;
+    if (StatementText) {
+        stmt_ansi = AnsiAppText(StatementText, TextLength);
+        stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_ansi.data());
+    }
+    const SQLINTEGER text_length = StatementText ? static_cast<SQLINTEGER>(stmt_ansi.size()) : TextLength;
 #endif
 
     if (dbc->plugin_head) {
-        return dbc->plugin_head->Execute(StatementHandle, stmt_text, TextLength);
+        return dbc->plugin_head->Execute(StatementHandle, stmt_text, text_length);
     }
 
     LOG(ERROR) << "Cannot execute without an open connection";
@@ -2583,16 +2601,14 @@ SQLRETURN RDS_SQLSetCursorName(
         ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     }
 
-    std::string conn_str_utf8;
+    // NameLength characters (bytes in ANSI), or up to the NUL for SQL_NTS
 #ifdef UNICODE
-    conn_str_utf8 = ConvertUserAppToUTF8(
+    stmt->cursor_name = ConvertUserAppToUTF8(
         dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp(),
         CursorName, NameLength);
 #else
-    conn_str_utf8 = reinterpret_cast<const char *>(CursorName);
+    stmt->cursor_name = AnsiAppText(CursorName, NameLength);
 #endif
-    const size_t load_len = NameLength == SQL_NTS ? conn_str_utf8.length() : NameLength;
-    stmt->cursor_name = conn_str_utf8.substr(0, load_len);
     return ret;
 }
 
