@@ -27,6 +27,15 @@
 struct ConvertedSqltchar {
     std::vector<SQLTCHAR> data;
     SQLTCHAR* tchar_ptr = nullptr;
+    // data is in the base driver's SQLWCHAR width, which isn't the app's.
+    bool widths_differ = false;
+
+    // The length to pass with tchar_ptr. When the widths differ, the app's length counts its own characters, not the
+    // copy's, and the copy ends in a NUL right after the text: SQL_NTS. 0 and negative lengths are passed as they are.
+    template <typename Length>
+    [[nodiscard]] Length BaseLength(Length in_length) const {
+        return widths_differ && in_length > 0 ? static_cast<Length>(SQL_NTS) : in_length;
+    }
 };
 
 class OdbcHelper {
@@ -96,6 +105,8 @@ public:
     static bool IsStringConnectAttr(SQLINTEGER attribute);
     static bool IsStringDescField(SQLSMALLINT field_identifier);
     static bool IsStringDiagField(SQLSMALLINT diag_identifier);
+    static bool IsStringInfoType(SQLUSMALLINT info_type);
+    static bool IsStringColAttribute(SQLUSMALLINT field_identifier);
 
     // Adjust StringLengthPtr due to potential manipulation by wrapper
     void AdjustByteLength(SQLSMALLINT* length_ptr) const;

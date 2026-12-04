@@ -757,9 +757,13 @@ SQLRETURN RDS_SQLSetConnectAttr(
         if (odbc_helper->NeedsConversion() && ValuePtr
             && OdbcHelper::IsStringConnectAttr(Attribute)
             && (StringLength == SQL_NTS || StringLength > 0)) {
-            const auto value_converted = odbc_helper->ConvertInput(static_cast<SQLTCHAR*>(ValuePtr), StringLength);
+            // StringLength counts bytes; ConvertInput takes the app's characters.
+            const SQLINTEGER value_chars = StringLength > 0
+                ? StringLength / static_cast<SQLINTEGER>(odbc_helper->GetTargetByteCount(false, 1))
+                : StringLength;
+            const auto value_converted = odbc_helper->ConvertInput(static_cast<SQLTCHAR*>(ValuePtr), value_chars);
             const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
-                dbc->wrapped_dbc, Attribute, value_converted.tchar_ptr, StringLength
+                dbc->wrapped_dbc, Attribute, value_converted.tchar_ptr, value_converted.BaseLength(StringLength)
             );
             ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
         } else
@@ -826,16 +830,25 @@ SQLRETURN RDS_SQLColAttribute(
 #if UNICODE
     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
 
-    if (odbc_helper->NeedsConversion() && CharacterAttributePtr && BufferLength > 0) {
+    // Only a character field is in the base driver's characters; a numeric one goes to NumericAttributePtr.
+    if (odbc_helper->NeedsConversion() && CharacterAttributePtr && BufferLength > 0
+        && OdbcHelper::IsStringColAttribute(FieldIdentifier)) {
         auto attr_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
+        // Asked for even when the app passes no length pointer: it says what the base driver wrote.
+        SQLSMALLINT driver_length = 0;
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLColAttribute>(env->driver_lib_loader, RdsFuncNames::ColAttribute,
-            stmt->wrapped_stmt, ColumnNumber, FieldIdentifier, attr_buf.data(), BufferLength, StringLengthPtr, NumericAttributePtr
+            stmt->wrapped_stmt, ColumnNumber, FieldIdentifier, attr_buf.data(), BufferLength, &driver_length, NumericAttributePtr
         );
-        if (StringLengthPtr && *StringLengthPtr > 0) {
+        if (driver_length > 0) {
             odbc_helper->ConvertDriverOutputToTarget(attr_buf.data(), static_cast<SQLTCHAR*>(CharacterAttributePtr), attr_buf.size() * sizeof(SQLTCHAR), static_cast<size_t>(BufferLength));
-            odbc_helper->AdjustByteLength(StringLengthPtr);
-        } else if (CharacterAttributePtr) {
-            std::memcpy(CharacterAttributePtr, attr_buf.data(), static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR));
+            odbc_helper->AdjustByteLength(&driver_length);
+        } else {
+            // BufferLength counts bytes, and attr_buf can be shorter than the app's buffer.
+            std::memcpy(CharacterAttributePtr, attr_buf.data(),
+                std::min(static_cast<size_t>(BufferLength), attr_buf.size() * sizeof(SQLTCHAR)));
+        }
+        if (StringLengthPtr) {
+            *StringLengthPtr = driver_length;
         }
         return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     }
@@ -926,13 +939,13 @@ SQLRETURN RDS_SQLColumnPrivileges(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLColumnPrivileges>(env->driver_lib_loader, RdsFuncNames::ColumnPrivileges,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3,
+            table_converted.BaseLength(NameLength3),
             column_converted.tchar_ptr,
-            NameLength4
+            column_converted.BaseLength(NameLength4)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -973,13 +986,13 @@ SQLRETURN RDS_SQLColumns(
         RdsFuncNames::Columns,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3,
+            table_converted.BaseLength(NameLength3),
             column_converted.tchar_ptr,
-            NameLength4
+            column_converted.BaseLength(NameLength4)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -1460,17 +1473,17 @@ SQLRETURN RDS_SQLForeignKeys(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLForeignKeys>(env->driver_lib_loader, RdsFuncNames::ForeignKeys,
         stmt->wrapped_stmt,
             pk_catalog_converted.tchar_ptr,
-            NameLength1,
+            pk_catalog_converted.BaseLength(NameLength1),
             pk_schema_converted.tchar_ptr,
-            NameLength2,
+            pk_schema_converted.BaseLength(NameLength2),
             pk_table_converted.tchar_ptr,
-            NameLength3,
+            pk_table_converted.BaseLength(NameLength3),
             fk_catalog_converted.tchar_ptr,
-            NameLength4,
+            fk_catalog_converted.BaseLength(NameLength4),
             fk_schema_converted.tchar_ptr,
-            NameLength5,
+            fk_schema_converted.BaseLength(NameLength5),
             fk_table_converted.tchar_ptr,
-            NameLength6
+            fk_table_converted.BaseLength(NameLength6)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -2305,20 +2318,27 @@ SQLRETURN RDS_SQLGetInfo(
                 ClearError(dbc);
 #if UNICODE
                 const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-                if (odbc_helper->NeedsConversion() && InfoValuePtr && BufferLength > 0) {
+                // Only a string is in the base driver's characters; any other value goes straight to the app.
+                if (odbc_helper->NeedsConversion() && InfoValuePtr && BufferLength > 0
+                    && OdbcHelper::IsStringInfoType(InfoType)) {
                     auto info_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
+                    SQLSMALLINT driver_length = 0;
                     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetInfo>(env->driver_lib_loader, RdsFuncNames::GetInfo,
-                        dbc->wrapped_dbc, InfoType, info_buf.data(), BufferLength, StringLengthPtr
+                        dbc->wrapped_dbc, InfoType, info_buf.data(), BufferLength, &driver_length
                     );
-                    if (StringLengthPtr && *StringLengthPtr > 0) {
+                    if (driver_length > 0) {
                         odbc_helper->ConvertDriverOutputToTarget(
                             info_buf.data(),
                             static_cast<SQLTCHAR*>(InfoValuePtr),
                             info_buf.size() * sizeof(SQLTCHAR),
                             static_cast<size_t>(BufferLength));
-                        odbc_helper->AdjustByteLength(StringLengthPtr);
-                    } else if (InfoValuePtr) {
-                        std::memcpy(InfoValuePtr, info_buf.data(), static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR));
+                        odbc_helper->AdjustByteLength(&driver_length);
+                    } else {
+                        std::memcpy(InfoValuePtr, info_buf.data(),
+                            std::min(static_cast<size_t>(BufferLength), info_buf.size() * sizeof(SQLTCHAR)));
+                    }
+                    if (StringLengthPtr) {
+                        *StringLengthPtr = driver_length;
                     }
                     return RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
                 }
@@ -2528,7 +2548,7 @@ SQLRETURN RDS_SQLNativeSql(
             SQLTCHAR* out_ptr = OutStatementText ? out_buf.data() : nullptr;
 
             const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLNativeSql>(env->driver_lib_loader, RdsFuncNames::NativeSql,
-                dbc->wrapped_dbc, stmt_converted.tchar_ptr, TextLength1, out_ptr, BufferLength, TextLength2Ptr
+                dbc->wrapped_dbc, stmt_converted.tchar_ptr, stmt_converted.BaseLength(TextLength1), out_ptr, BufferLength, TextLength2Ptr
             );
             if (OutStatementText && out_ptr) {
                 odbc_helper->ConvertDriverOutputToTarget(out_ptr, OutStatementText, out_buf.size() * sizeof(SQLTCHAR), buf_bytes);
@@ -2573,7 +2593,7 @@ SQLRETURN RDS_SQLPrepare(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLPrepare>(env->driver_lib_loader, RdsFuncNames::Prepare,
         stmt->wrapped_stmt,
             stmt_converted.tchar_ptr,
-            TextLength
+            stmt_converted.BaseLength(TextLength)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -2608,11 +2628,11 @@ SQLRETURN RDS_SQLPrimaryKeys(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLPrimaryKeys>(env->driver_lib_loader, RdsFuncNames::PrimaryKeys,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3
+            table_converted.BaseLength(NameLength3)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -2651,13 +2671,13 @@ SQLRETURN RDS_SQLProcedureColumns(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLProcedureColumns>(env->driver_lib_loader, RdsFuncNames::ProcedureColumns,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             proc_converted.tchar_ptr,
-            NameLength3,
+            proc_converted.BaseLength(NameLength3),
             column_converted.tchar_ptr,
-            NameLength4
+            column_converted.BaseLength(NameLength4)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -2693,11 +2713,11 @@ SQLRETURN RDS_SQLProcedures(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLProcedures>(env->driver_lib_loader, RdsFuncNames::Procedures,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             proc_converted.tchar_ptr,
-            NameLength3
+            proc_converted.BaseLength(NameLength3)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -2737,7 +2757,7 @@ SQLRETURN RDS_SQLSetCursorName(
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetCursorName>(env->driver_lib_loader, RdsFuncNames::SetCursorName,
             stmt->wrapped_stmt,
                 cursor_converted.tchar_ptr,
-                NameLength
+                cursor_converted.BaseLength(NameLength)
         );
         ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     }
@@ -2779,9 +2799,13 @@ SQLRETURN RDS_SQLSetDescField(
         if (odbc_helper->NeedsConversion() && ValuePtr
             && OdbcHelper::IsStringDescField(FieldIdentifier)
             && (BufferLength == SQL_NTS || BufferLength > 0)) {
-            const auto value_converted = odbc_helper->ConvertInput(static_cast<SQLTCHAR*>(ValuePtr), BufferLength);
+            // BufferLength counts bytes; ConvertInput takes the app's characters.
+            const SQLINTEGER value_chars = BufferLength > 0
+                ? BufferLength / static_cast<SQLINTEGER>(odbc_helper->GetTargetByteCount(false, 1))
+                : BufferLength;
+            const auto value_converted = odbc_helper->ConvertInput(static_cast<SQLTCHAR*>(ValuePtr), value_chars);
             const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetDescField>(env->driver_lib_loader, RdsFuncNames::SetDescField,
-                desc->wrapped_desc, RecNumber, FieldIdentifier, value_converted.tchar_ptr, BufferLength
+                desc->wrapped_desc, RecNumber, FieldIdentifier, value_converted.tchar_ptr, value_converted.BaseLength(BufferLength)
             );
             return RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, res);
         }
@@ -2908,11 +2932,11 @@ SQLRETURN RDS_SQLSpecialColumns(
         stmt->wrapped_stmt,
             IdentifierType,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3,
+            table_converted.BaseLength(NameLength3),
             Scope,
             Nullable
     );
@@ -2952,11 +2976,11 @@ SQLRETURN RDS_SQLStatistics(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLStatistics>(env->driver_lib_loader, RdsFuncNames::Statistics,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3,
+            table_converted.BaseLength(NameLength3),
             Unique,
             Reserved
     );
@@ -2994,11 +3018,11 @@ SQLRETURN RDS_SQLTablePrivileges(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLTablePrivileges>(env->driver_lib_loader, RdsFuncNames::TablePrivileges,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3
+            table_converted.BaseLength(NameLength3)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
@@ -3037,13 +3061,13 @@ SQLRETURN RDS_SQLTables(
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLTables>(env->driver_lib_loader, RdsFuncNames::Tables,
         stmt->wrapped_stmt,
             catalog_converted.tchar_ptr,
-            NameLength1,
+            catalog_converted.BaseLength(NameLength1),
             schema_converted.tchar_ptr,
-            NameLength2,
+            schema_converted.BaseLength(NameLength2),
             table_converted.tchar_ptr,
-            NameLength3,
+            table_converted.BaseLength(NameLength3),
             table_type_converted.tchar_ptr,
-            NameLength4
+            table_type_converted.BaseLength(NameLength4)
     );
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }

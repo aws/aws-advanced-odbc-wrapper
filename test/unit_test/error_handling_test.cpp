@@ -16,7 +16,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <map>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../../driver/driver.h"
@@ -25,6 +28,7 @@
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/plugin_service.h"
+#include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
 
 class ErrorHandlingTest : public testing::Test {
@@ -766,5 +770,168 @@ TEST_F(ErrorHandlingTest, GetCursorName_FourByteAppCutNameFitsItsCharacters) {
     EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetCursorName(stmt_, reinterpret_cast<SQLTCHAR*>(buf.data()), 5, &length));
     EXPECT_EQ(std::vector<uint32_t>({'M', 'Y', 'C', 'U', 0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF}), buf);
     EXPECT_EQ(8, length);
+}
+#endif
+
+#ifdef UNICODE
+// An app with a 4-byte SQLWCHAR over a base driver with a 2-byte one.
+namespace {
+// The text the base driver read: length UTF-16 units, or up to the terminator for SQL_NTS.
+std::string base_text;
+int base_handle = 0;
+
+void ReadBaseText(const SQLTCHAR* text, SQLINTEGER length) {
+    std::vector<uint16_t> units;
+    for (SQLINTEGER i = 0; (length == SQL_NTS || i < length) && text[i] != 0; ++i) {
+        units.push_back(text[i]);
+    }
+    units.push_back(0);
+    base_text = ConvertUTF16ToUTF8(units.data());
+}
+
+SQLRETURN FakePrepare(SQLHSTMT, SQLTCHAR* text, SQLINTEGER length) {
+    ReadBaseText(text, length);
+    return SQL_SUCCESS;
+}
+
+// The string length of an attribute or descriptor field counts bytes.
+SQLINTEGER BaseUnits(SQLINTEGER length) {
+    return length == SQL_NTS ? SQL_NTS : length / static_cast<SQLINTEGER>(sizeof(SQLTCHAR));
+}
+
+SQLRETURN FakeSetConnectAttr(SQLHDBC, SQLINTEGER, SQLPOINTER value, SQLINTEGER length) {
+    ReadBaseText(static_cast<SQLTCHAR*>(value), BaseUnits(length));
+    return SQL_SUCCESS;
+}
+
+SQLRETURN FakeSetDescField(SQLHDESC, SQLSMALLINT, SQLSMALLINT, SQLPOINTER value, SQLINTEGER length) {
+    ReadBaseText(static_cast<SQLTCHAR*>(value), BaseUnits(length));
+    return SQL_SUCCESS;
+}
+
+// SQL_DBMS_NAME is a string, cut to the buffer; any other info type a number, as psqlODBC writes them.
+const std::string BASE_DBMS_NAME = "PgSQL";
+
+SQLRETURN FakeGetInfo(SQLHDBC, SQLUSMALLINT info_type, SQLPOINTER value, SQLSMALLINT buffer_length,
+                      SQLSMALLINT* length) {
+    if (info_type == SQL_DBMS_NAME) {
+        auto* out = static_cast<SQLTCHAR*>(value);
+        const size_t copied = std::min(BASE_DBMS_NAME.size(), static_cast<size_t>(buffer_length) / sizeof(SQLTCHAR) - 1);
+        std::copy_n(BASE_DBMS_NAME.begin(), copied, out);
+        out[copied] = 0;
+        if (length) {
+            *length = static_cast<SQLSMALLINT>(BASE_DBMS_NAME.size() * sizeof(SQLTCHAR));
+        }
+        return SQL_SUCCESS;
+    }
+    *static_cast<SQLUSMALLINT*>(value) = SQL_CB_PRESERVE;
+    if (length) {
+        *length = sizeof(SQLUSMALLINT);
+    }
+    return SQL_SUCCESS;
+}
+
+SQLRETURN FakeColAttribute(SQLHSTMT, SQLUSMALLINT, SQLUSMALLINT, SQLPOINTER, SQLSMALLINT, SQLSMALLINT* length,
+                           SQLLEN* numeric) {
+    *numeric = 42;
+    if (length) {
+        *length = 0;
+    }
+    return SQL_SUCCESS;
+}
+
+// An empty path: its SQLWCHAR width is its own.
+class FakeTwoByteBaseDriver : public RdsLibLoader {
+public:
+    RdsPlatform::FuncHandle GetFunction(const std::string& name) override {
+        static const std::map<std::string_view, RdsPlatform::FuncHandle> FUNCTIONS = {
+            {RdsFuncNames::Prepare, reinterpret_cast<RdsPlatform::FuncHandle>(&FakePrepare)},
+            {RdsFuncNames::SetConnectAttr, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetConnectAttr)},
+            {RdsFuncNames::SetDescField, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetDescField)},
+            {RdsFuncNames::GetInfo, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeGetInfo)},
+            {RdsFuncNames::ColAttribute, reinterpret_cast<RdsPlatform::FuncHandle>(&FakeColAttribute)},
+        };
+        const auto found = FUNCTIONS.find(name);
+        return found != FUNCTIONS.end() ? found->second : nullptr;
+    }
+};
+
+void ConnectFourByteApp(ENV* env, DBC* dbc, STMT* stmt, DESC* desc) {
+    env->use_4_bytes_user_app = true;
+    env->driver_lib_loader = std::make_shared<FakeTwoByteBaseDriver>();
+    dbc->plugin_service = std::make_shared<PluginService>(env->driver_lib_loader, env,
+        std::map<std::string, std::string>{}, "");
+    dbc->wrapped_dbc = &base_handle;
+    stmt->wrapped_stmt = &base_handle;
+    desc->wrapped_desc = &base_handle;
+    base_text.clear();
+}
+}  // namespace
+
+// TextLength counts the app's code points; the base driver gets all of its text, also outside the BMP.
+TEST_F(ErrorHandlingTest, Prepare_FourByteApp_BaseDriverGetsTheWholeTextOutsideTheBmp) {
+    ConnectFourByteApp(env_, dbc_, stmt_, desc_);
+    char32_t text[] = {U'\U0001F600', U'\U0001F600', U'X', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLPrepare(stmt_, reinterpret_cast<SQLTCHAR*>(text), 2));
+    EXPECT_EQ("\xF0\x9F\x98\x80\xF0\x9F\x98\x80", base_text);
+}
+
+// A string attribute's or descriptor field's length counts bytes: 8 bytes are 2 characters.
+TEST_F(ErrorHandlingTest, SetConnectAttrAndDescField_FourByteApp_ReadStringLengthBytes) {
+    ConnectFourByteApp(env_, dbc_, stmt_, desc_);
+    char32_t value[] = {U'd', U'b', U'X', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, value, 8));
+    EXPECT_EQ("db", base_text);
+
+    base_text.clear();
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetDescField(desc_, 1, SQL_DESC_NAME, value, 8));
+    EXPECT_EQ("db", base_text);
+}
+
+// A numeric value is written to the app's buffer as the base driver wrote it.
+TEST_F(ErrorHandlingTest, GetInfo_NumericInfoTypeSkipsTheConversion) {
+    ConnectFourByteApp(env_, dbc_, stmt_, desc_);
+    std::vector<SQLUSMALLINT> value(4, 0xFFFF);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_CURSOR_COMMIT_BEHAVIOR, value.data(), sizeof(SQLUSMALLINT),
+        &length));
+    EXPECT_EQ(SQL_CB_PRESERVE, value[0]);
+    EXPECT_EQ(static_cast<SQLSMALLINT>(sizeof(SQLUSMALLINT)), length);
+}
+
+// Without a length pointer a string is still converted, and BufferLength bytes hold it: 8 4-byte characters.
+TEST_F(ErrorHandlingTest, GetInfo_StringWithoutALengthPointerIsConvertedInsideTheBuffer) {
+    ConnectFourByteApp(env_, dbc_, stmt_, desc_);
+    std::vector<uint32_t> value(16, 0xFFFFFFFF);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_DBMS_NAME, value.data(), 8 * sizeof(uint32_t), nullptr));
+    EXPECT_EQ((std::vector<uint32_t>{'P', 'g', 'S', 'Q', 'L', 0}),
+        std::vector<uint32_t>(value.begin(), value.begin() + 6));
+    EXPECT_EQ(std::vector<uint32_t>(8, 0xFFFFFFFF), std::vector<uint32_t>(value.begin() + 8, value.end()));
+}
+
+// A numeric field goes to NumericAttributePtr only: the character buffer stays as it was.
+TEST_F(ErrorHandlingTest, ColAttribute_NumericFieldSkipsTheConversion) {
+    ConnectFourByteApp(env_, dbc_, stmt_, desc_);
+    std::vector<SQLTCHAR> chars(32, GUARD);
+    SQLSMALLINT length = 0;
+    SQLLEN numeric = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLColAttribute(stmt_, 1, SQL_DESC_LENGTH, chars.data(), 16, &length, &numeric));
+    EXPECT_EQ(42, numeric);
+    EXPECT_TRUE(Untouched(chars));
+}
+
+// An empty string field, without a length pointer, is written no further than BufferLength bytes.
+TEST_F(ErrorHandlingTest, ColAttribute_EmptyStringStaysInsideTheBuffer) {
+    ConnectFourByteApp(env_, dbc_, stmt_, desc_);
+    std::vector<SQLTCHAR> chars(32, GUARD);
+    SQLLEN numeric = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLColAttribute(stmt_, 1, SQL_DESC_NAME, chars.data(), 16, nullptr, &numeric));
+    EXPECT_TRUE(Untouched(std::vector<SQLTCHAR>(chars.begin() + 16 / sizeof(SQLTCHAR), chars.end())));
 }
 #endif
