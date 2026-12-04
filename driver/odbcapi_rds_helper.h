@@ -48,6 +48,13 @@ SQLRETURN RDS_SQLSetEnvAttr(
     SQLPOINTER     ValuePtr,
     SQLINTEGER     StringLength);
 
+SQLRETURN RDS_SQLGetEnvAttr(
+    SQLHENV        EnvironmentHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     BufferLength,
+    SQLINTEGER *   StringLengthPtr);
+
 SQLRETURN RDS_SQLEndTran(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle,
