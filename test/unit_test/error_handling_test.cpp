@@ -845,3 +845,32 @@ TEST_F(ErrorHandlingTest, GetEnvAttr_ReadsAnAttributeSetWithAnIsLength) {
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetEnvAttr(env_, SQL_ATTR_ODBC_VERSION, &version, 0, nullptr));
     EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_OV_ODBC3), version);
 }
+
+// An unset attribute: its ODBC default, HY010 for SQL_ATTR_ODBC_VERSION, which has none, and HY092 for an unknown one.
+TEST_F(ErrorHandlingTest, GetEnvAttr_UnsetAttribute) {
+    const struct {
+        SQLINTEGER attribute;
+        SQLUINTEGER value;
+    } defaults[] = {
+        {SQL_ATTR_CONNECTION_POOLING, SQL_CP_OFF},
+        {SQL_ATTR_CP_MATCH, SQL_CP_STRICT_MATCH},
+        {SQL_ATTR_OUTPUT_NTS, SQL_TRUE},
+    };
+    for (const auto& d : defaults) {
+        SQLUINTEGER value = 0xFFFFFFFF;
+        EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetEnvAttr(env_, d.attribute, &value, 0, nullptr)) << d.attribute;
+        EXPECT_EQ(d.value, value) << d.attribute;
+    }
+
+    SQLUINTEGER value = 0;
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetEnvAttr(env_, SQL_ATTR_ODBC_VERSION, &value, 0, nullptr));
+    ASSERT_TRUE(env_->err);
+    EXPECT_EQ("HY010", env_->err->sqlstate);
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetEnvAttr(env_, 12345, &value, 0, nullptr));
+    ASSERT_TRUE(env_->err);
+    EXPECT_EQ("HY092", env_->err->sqlstate);
+
+    // A later call that succeeds leaves no record.
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetEnvAttr(env_, SQL_ATTR_OUTPUT_NTS, &value, 0, nullptr));
+    EXPECT_FALSE(env_->err);
+}
