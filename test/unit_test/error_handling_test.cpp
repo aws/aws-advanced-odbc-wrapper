@@ -815,3 +815,24 @@ TEST_F(ErrorHandlingTest, GetCursorName_FourByteAppCutNameFitsItsCharacters) {
     EXPECT_EQ(8, length);
 }
 #endif
+
+// Before a connect, an integer attribute set with an SQL_IS_* length is written back as that type.
+TEST_F(ErrorHandlingTest, GetConnectAttr_BeforeConnectIntegerSetWithAnIsLength) {
+    SQLUINTEGER timeout = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_ATTR_LOGIN_TIMEOUT, reinterpret_cast<SQLPOINTER>(30),
+        SQL_IS_UINTEGER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(dbc_, SQL_ATTR_LOGIN_TIMEOUT, &timeout, 0, nullptr));
+    EXPECT_EQ(30u, timeout);
+
+    // A driver-defined attribute
+    SQLUSMALLINT small = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_DRIVER_CONN_ATTR_BASE, reinterpret_cast<SQLPOINTER>(7),
+        SQL_IS_SMALLINT));
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(dbc_, SQL_DRIVER_CONN_ATTR_BASE, &small, 0, nullptr));
+    EXPECT_EQ(7, small);
+
+    SQLPOINTER window = nullptr;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_ATTR_QUIET_MODE, &timeout, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(dbc_, SQL_ATTR_QUIET_MODE, &window, 0, nullptr));
+    EXPECT_EQ(static_cast<SQLPOINTER>(&timeout), window);
+}
