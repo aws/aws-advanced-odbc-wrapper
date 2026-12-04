@@ -2113,26 +2113,24 @@ SQLRETURN RDS_SQLGetDiagRec(
             snprintf(reinterpret_cast<char*>(SQLState), MAX_SQL_STATE_LEN, "%s", err->sqlstate.c_str());
 #endif
         }
-        const SQLLEN err_len = static_cast<SQLLEN>(err->error_msg.size());
+#ifdef UNICODE
+        // The length in the app's characters (UTF-16 units, or code points for a 4-byte SQLWCHAR), not in UTF-8 bytes
+        const auto err_len = static_cast<SQLLEN>(CopyUTF8ToAppChars(
+            err->error_msg, MessageText, static_cast<size_t>(BufferLength), user_4_byte && !WrapperCall));
+#else
+        const auto err_len = static_cast<SQLLEN>(err->error_msg.size());
+        if (MessageText && (BufferLength > 0)) {
+            snprintf(reinterpret_cast<char*>(MessageText), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", err->error_msg.c_str());
+        }
+#endif
         if (TextLengthPtr) {
             *TextLengthPtr = static_cast<SQLSMALLINT>(err_len);
             if (BufferLength == 0) {
                 ret = SQL_SUCCESS_WITH_INFO;
             }
         }
-        if (MessageText && (BufferLength > 0) && !err->error_msg.empty()) {
-#ifdef UNICODE
-            const SQLLEN written = CopyUTF8ToUTF16Buffer(reinterpret_cast<uint16_t*>(MessageText), static_cast<size_t>(BufferLength), err->error_msg);
-            OdbcHelper::ConvertWrapperOutputToTarget(user_4_byte, WrapperCall, MessageText, written, app_msg_bytes);
-#else
-            const SQLLEN written = snprintf(reinterpret_cast<char*>(MessageText), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", err->error_msg.c_str());
-#endif
-            if (written >= BufferLength) {
-                ret = SQL_SUCCESS_WITH_INFO;
-            }
-            if (TextLengthPtr) {
-                *TextLengthPtr = static_cast<SQLSMALLINT>(written);
-            }
+        if (MessageText && (BufferLength > 0) && err_len >= BufferLength) {
+            ret = SQL_SUCCESS_WITH_INFO;
         }
         if (NativeErrorPtr) {
             *NativeErrorPtr = static_cast<SQLINTEGER>(err->native_err);
@@ -2149,8 +2147,13 @@ SQLRETURN RDS_SQLGetDiagRec(
             snprintf(reinterpret_cast<char*>(SQLState), MAX_SQL_STATE_LEN, "%s", NO_DATA_SQL_STATE);
 #endif
         }
-        if (MessageText) {
+        if (MessageText && (BufferLength > 0)) {
+#ifdef UNICODE
+            // A terminator in the app's characters: 4 bytes for a 4-byte SQLWCHAR app.
+            CopyUTF8ToAppChars("", MessageText, static_cast<size_t>(BufferLength), user_4_byte && !WrapperCall);
+#else
             MessageText[0] = '\0';
+#endif
         }
         if (NativeErrorPtr) {
             *NativeErrorPtr = static_cast<SQLINTEGER>(NO_DATA_NATIVE_ERR);

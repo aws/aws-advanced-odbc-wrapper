@@ -692,3 +692,45 @@ TEST_F(ErrorHandlingTest, DiagField_NegativeBufferLengthIsAnErrorForAStringField
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_NATIVE, &native, -1, nullptr));
     EXPECT_EQ(static_cast<SQLINTEGER>(ERR_CONNECTION_NOT_OPEN), native);
 }
+
+// SQLGetDiagRecW for the wrapper's own record: the message length counts the app's characters.
+#ifdef UNICODE
+TEST_F(ErrorHandlingTest, DiagRec_WrapperMessageLengthCountsTheAppCharacters) {
+    // 12 UTF-16 units, 13 UTF-8 bytes.
+    dbc_->err = std::make_unique<ErrInfo>("caf\xC3\xA9 message", ERR_GENERAL_ERROR);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr, nullptr, 0, &length,
+        false));
+    EXPECT_EQ(12, length);
+
+    // U+1F600: 1 code point for a 4-byte SQLWCHAR app.
+    env_->use_4_bytes_user_app = true;
+    dbc_->err = std::make_unique<ErrInfo>("\xF0\x9F\x98\x80", ERR_GENERAL_ERROR);
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr, nullptr, 0, &length,
+        false));
+    EXPECT_EQ(1, length);
+}
+#endif
+
+// An empty message is written as an empty string.
+TEST_F(ErrorHandlingTest, DiagRec_EmptyWrapperMessageIsAnEmptyString) {
+    dbc_->err = std::make_unique<ErrInfo>("", ERR_GENERAL_ERROR);
+    std::vector<SQLTCHAR> message(8, GUARD);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr, message.data(),
+        static_cast<SQLSMALLINT>(message.size()), nullptr, false));
+    EXPECT_EQ(0, message[0]);
+}
+
+#ifdef UNICODE
+// With no record, the empty message is terminated in the app's characters: 4 bytes for a 4-byte SQLWCHAR app.
+TEST_F(ErrorHandlingTest, DiagRec_NoRecordTerminatesAFourByteMessage) {
+    env_->use_4_bytes_user_app = true;
+    std::vector<uint32_t> message(8, 0xFFFFFFFF);
+
+    EXPECT_EQ(SQL_NO_DATA, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr,
+        reinterpret_cast<SQLTCHAR*>(message.data()), static_cast<SQLSMALLINT>(message.size()), nullptr, false));
+    EXPECT_EQ(0u, message[0]);
+}
+#endif
