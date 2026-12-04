@@ -1583,6 +1583,7 @@ SQLRETURN RDS_SQLGetDescField(
     const ENV* env = dbc->env;
 
     const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+    ClearError(desc);
 
     if (!HasWrappedHandle(desc)) {
         return SQL_INVALID_HANDLE;
@@ -1629,6 +1630,7 @@ SQLRETURN RDS_SQLGetDescRec(
     const ENV* env = dbc->env;
 
     const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+    ClearError(desc);
 
     if (!HasWrappedHandle(desc)) {
         return SQL_INVALID_HANDLE;
@@ -2752,6 +2754,7 @@ SQLRETURN RDS_SQLSetDescField(
     const ENV* env = dbc->env;
 
     const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+    ClearError(desc);
 
     if (!HasWrappedHandle(desc)) {
         return SQL_INVALID_HANDLE;

@@ -718,6 +718,8 @@ SQLRETURN SQL_API SQLCopyDesc(
 
         const std::lock_guard<std::recursive_mutex> lock_guard_src(src_desc->lock);
         const std::lock_guard<std::recursive_mutex> lock_guard_dst(dst_desc->lock);
+        // The call's diagnostics go to the target.
+        ClearError(dst_desc);
 
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCopyDesc>(src_env->driver_lib_loader, RdsFuncNames::CopyDesc,
             src_desc->wrapped_desc, dst_desc->wrapped_desc
@@ -1461,6 +1463,7 @@ SQLRETURN SQL_API SQLSetDescRec(
         const ENV* env = dbc->env;
 
         const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+        ClearError(desc);
 
         if (!HasWrappedHandle(desc)) {
             return SQL_INVALID_HANDLE;
