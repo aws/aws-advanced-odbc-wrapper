@@ -79,6 +79,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/transaction_tracking_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/topology_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/wchar_binding_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/error_handling_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/html_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/limitless_plugin_test.cpp
