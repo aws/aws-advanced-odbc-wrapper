@@ -1462,23 +1462,24 @@ SQLRETURN RDS_SQLGetCursorName(
             stmt->cursor_name = std::string("CUR_").append(std::to_string(stmt->dbc->unnamed_cursor_count++));
         }
         const std::string name = stmt->cursor_name;
-        const SQLULEN len = name.length();
-        if (CursorName) {
 #ifdef UNICODE
-            const SQLLEN written = CopyUTF8ToUTF16Buffer(reinterpret_cast<uint16_t*>(CursorName), static_cast<size_t>(BufferLength), name);
-            if (dbc->plugin_service) {
-                const size_t buf_bytes = static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR);
-                dbc->plugin_service->GetOdbcHelper()->ConvertWrapperOutputToTarget(CursorName, written, buf_bytes);
-            }
+        // The length in the app's characters (UTF-16 units, or code points for a 4-byte SQLWCHAR)
+        const SQLULEN len = CopyUTF8ToAppChars(
+            name, CursorName, static_cast<size_t>(BufferLength), env->use_4_bytes_user_app.load());
 #else
+        const SQLULEN len = name.length();
+        if (CursorName && BufferLength > 0) {
             snprintf(reinterpret_cast<char*>(CursorName), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", name.c_str());
+        }
 #endif
-            if (len >= BufferLength) {
-                ret = SQL_SUCCESS_WITH_INFO;
-            }
+        if (CursorName && len >= static_cast<SQLULEN>(BufferLength)) {
+            const std::string message = "SQLGetCursorName - The cursor name was truncated: the buffer needs "
+                + std::to_string(len + 1) + " characters";
+            stmt->err = std::make_unique<ErrInfo>(message, WARN_STRING_DATA_RIGHT_TRUNCATED);
+            ret = SQL_SUCCESS_WITH_INFO;
         }
         if (NameLengthPtr) {
-            *NameLengthPtr = static_cast<SQLSMALLINT>(len * sizeof(SQLTCHAR));
+            *NameLengthPtr = static_cast<SQLSMALLINT>(len);
         }
     }
 
