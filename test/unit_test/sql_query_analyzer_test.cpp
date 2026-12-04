@@ -144,3 +144,12 @@ TEST_F(SqlQueryAnalyzerTest, DoesSetReadOnlyPg) {
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" set session characteristics as transaction read write; select 1", dialect), false);
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" select 1; set session characteristics as transaction read write; select 1", dialect), false);
 }
+
+// A long text after a /* that doesn't close, or a long run of spaces, is read without running out of stack.
+TEST_F(SqlQueryAnalyzerTest, LongTextIsAnalyzed) {
+    const std::string long_text(1000000, 'x');
+    const std::string spaces(1000000, ' ');
+    EXPECT_FALSE(SqlQueryAnalyzer::DoesOpenTransaction("INSERT INTO t VALUES ('/*', '" + long_text + "')"));
+    EXPECT_TRUE(SqlQueryAnalyzer::DoesOpenTransaction("BEGIN" + spaces + "/* " + long_text + " */"));
+    EXPECT_EQ("SELECT 1", SqlQueryAnalyzer::GetFirstSqlStatement("SELECT" + spaces + "1"));
+}

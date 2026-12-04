@@ -14,7 +14,68 @@
 
 #include "sql_query_analyzer.h"
 
+#include <string_view>
+
 #include "rds_strings.h"
+
+namespace {
+constexpr std::string_view WHITESPACE = " \t\n\v\f\r";
+
+bool IsWhitespace(const char c)
+{
+    return WHITESPACE.find(c) != std::string_view::npos;
+}
+
+// Replaces each /* */ comment, with the whitespace around it, by one space, as the regex \s*/\*(.*?)\*/\s* did: a
+// comment that doesn't close before the end of its line stays. Linear: std::regex recursed once per character and
+// could overflow the stack on a long text.
+std::string ReplaceComments(const std::string& text)
+{
+    std::string out;
+    size_t copied = 0;
+    size_t open = text.find("/*");
+    size_t close = std::string::npos;
+    while (open != std::string::npos) {
+        // A */ found for an earlier /* is also the first one after this /* if it lies after it.
+        if (close == std::string::npos || close < open + 2) {
+            close = text.find("*/", open + 2);
+            if (close == std::string::npos) {
+                break;
+            }
+        }
+        const size_t line_end = std::string_view(text).substr(open + 2, close - open - 2).find_first_of("\r\n");
+        if (line_end != std::string_view::npos) {
+            open = text.find("/*", open + 2 + line_end);
+            continue;
+        }
+        size_t start = open;
+        while (start > copied && IsWhitespace(text[start - 1])) {
+            start--;
+        }
+        size_t end = close + 2;
+        while (end < text.size() && IsWhitespace(text[end])) {
+            end++;
+        }
+        out.append(text, copied, start - copied).append(" ");
+        copied = end;
+        open = text.find("/*", end);
+    }
+    return out.append(text, copied);
+}
+
+// Replaces each run of spaces by one space, as the regex " +" did.
+std::string CollapseSpaces(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        if (c != ' ' || out.empty() || out.back() != ' ') {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+} // namespace
 
 std::string SqlQueryAnalyzer::GetFirstSqlStatement(const std::string &statement)
 {
@@ -25,8 +86,7 @@ std::string SqlQueryAnalyzer::GetFirstSqlStatement(const std::string &statement)
     const std::string& first_statement = query_list.front();
     std::string first_statement_upper = RDS_STR_UPPER(first_statement);
     // Remove spaces and comments (/* */)
-    const std::regex space_comment_pattern(R"(\s*/\*(.*?)\*/\s*)");
-    first_statement_upper = std::regex_replace(first_statement_upper, space_comment_pattern, " ");
+    first_statement_upper = ReplaceComments(first_statement_upper);
     first_statement_upper = TrimStr(first_statement_upper);
 
     return first_statement_upper;
@@ -45,11 +105,10 @@ std::vector<std::string> SqlQueryAnalyzer::ParseMultiStatement(const std::string
     }
 
     // Remove comments
-    const std::regex comment(R"(\s*/\*(.*?)\*/\s*)");
-    local_statement = std::regex_replace(local_statement, comment, " ");
+    local_statement = ReplaceComments(local_statement);
 
     // Remove spaces
-    local_statement = std::regex_replace(local_statement, std::regex(" +"), " ");
+    local_statement = CollapseSpaces(local_statement);
 
     std::string delimiter = ";";
     std::vector<std::string> stmts = SplitStr(local_statement, delimiter);
