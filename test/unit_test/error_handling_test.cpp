@@ -874,3 +874,47 @@ TEST_F(ErrorHandlingTest, GetEnvAttr_UnsetAttribute) {
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetEnvAttr(env_, SQL_ATTR_OUTPUT_NTS, &value, 0, nullptr));
     EXPECT_FALSE(env_->err);
 }
+
+// Before a connect, a string attribute is written back in the app's characters, with its length in bytes.
+TEST_F(ErrorHandlingTest, GetConnectAttr_BeforeConnectWritesTheStoredString) {
+    std::vector<SQLTCHAR> catalog = {'d', 'b', '1', 0};
+    std::vector<SQLTCHAR> out(16, GUARD);
+    SQLINTEGER length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, catalog.data(), SQL_NTS));
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, out.data(),
+        static_cast<SQLINTEGER>(out.size() * sizeof(SQLTCHAR)), &length));
+    EXPECT_TRUE(std::equal(catalog.begin(), catalog.end(), out.begin()));
+    EXPECT_EQ(static_cast<SQLINTEGER>(3 * sizeof(SQLTCHAR)), length);
+
+#ifdef UNICODE
+    // 4 bytes a character for a 4-byte SQLWCHAR app
+    env_->use_4_bytes_user_app = true;
+    std::vector<uint32_t> catalog4 = {'d', 'b', '2', 0};
+    std::vector<uint32_t> out4(8, 0xFFFFFFFF);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, catalog4.data(), SQL_NTS));
+    EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, out4.data(),
+        static_cast<SQLINTEGER>(out4.size() * sizeof(uint32_t)), &length));
+    EXPECT_TRUE(std::equal(catalog4.begin(), catalog4.end(), out4.begin()));
+    EXPECT_EQ(static_cast<SQLINTEGER>(3 * sizeof(uint32_t)), length);
+#endif
+}
+
+// A value that doesn't fit is a terminated prefix inside BufferLength, with a 01004 record. A value set with a length
+// is read no further, and is a string also when the length is that of an integer.
+TEST_F(ErrorHandlingTest, GetConnectAttr_BeforeConnectCutValueHasA01004Record) {
+    std::vector<SQLTCHAR> catalog = {'d', 'b', 'X', 0};
+    std::vector<SQLTCHAR> out(16, GUARD);
+    SQLINTEGER length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, catalog.data(),
+        static_cast<SQLINTEGER>(2 * sizeof(SQLTCHAR))));
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_GetConnectAttr(dbc_, SQL_ATTR_CURRENT_CATALOG, out.data(),
+        static_cast<SQLINTEGER>(2 * sizeof(SQLTCHAR)), &length));
+    EXPECT_EQ('d', out[0]);
+    EXPECT_EQ(0, out[1]);
+    EXPECT_EQ(GUARD, out[2]);
+    EXPECT_EQ(static_cast<SQLINTEGER>(2 * sizeof(SQLTCHAR)), length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("01004", dbc_->err->sqlstate);
+}
