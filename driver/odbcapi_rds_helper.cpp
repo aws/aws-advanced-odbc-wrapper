@@ -744,6 +744,10 @@ SQLRETURN RDS_SQLSetConnectAttr(
             ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
         }
     }
+    // A value the base driver refused changes nothing: it is neither tracked nor applied at the next connect.
+    if (!SQL_SUCCEEDED(ret)) {
+        return ret;
+    }
     // A string value is kept as a copy: the app's buffer needn't outlive this call, and the value is read back by
     // SQLGetConnectAttr before a connect and applied to the base driver at each connect. Not in the Unicode driver for
     // SQL_NTS before a connect: the app's character width is known only from a connect, and unixODBC passes the value
