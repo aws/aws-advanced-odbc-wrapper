@@ -359,6 +359,40 @@ SQLRETURN RDS_SQLSetEnvAttr(
     return ret;
 }
 
+SQLRETURN RDS_SQLGetEnvAttr(
+    SQLHENV        EnvironmentHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     BufferLength,
+    SQLINTEGER *   StringLengthPtr)
+{
+    if (!HasEnvAccess<ENV>(EnvironmentHandle)) {
+        return SQL_INVALID_HANDLE;
+    }
+    ENV* env = static_cast<ENV*>(EnvironmentHandle);
+
+    const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+
+    if (env->attr_map.contains(Attribute)) {
+        const std::pair<SQLPOINTER, SQLINTEGER> value_pair = env->attr_map.at(Attribute);
+        // The ODBC environment attributes are SQLUINTEGERs, whatever length they were set with (SQL_IS_INTEGER, say)
+        const bool odbc_attribute = Attribute == SQL_ATTR_CONNECTION_POOLING || Attribute == SQL_ATTR_CP_MATCH
+            || Attribute == SQL_ATTR_ODBC_VERSION || Attribute == SQL_ATTR_OUTPUT_NTS;
+        if (value_pair.second == sizeof(SQLSMALLINT) && !odbc_attribute) {
+            *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLUSMALLINT>(reinterpret_cast<uintptr_t>(value_pair.first));
+        } else if (odbc_attribute || value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
+            *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
+        } else {
+            snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength), "%s", static_cast<char*>(value_pair.first));
+            if (value_pair.second >= BufferLength) {
+                return SQL_SUCCESS_WITH_INFO;
+            }
+        }
+        return SQL_SUCCESS;
+    }
+    return SQL_ERROR;
+}
+
 SQLRETURN RDS_SQLEndTran(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle,
