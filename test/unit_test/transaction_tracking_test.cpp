@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -253,4 +254,16 @@ TEST_F(TransactionTrackingTest, TransactionEnd_ClearsTheNote) {
     dbc_.statement_failed_in_transaction = true;
     EXPECT_EQ(SQL_SUCCESS, ExecDirect("ROLLBACK"));
     EXPECT_FALSE(dbc_.statement_failed_in_transaction);
+}
+
+// A string attribute is kept as a copy, which the next connect applies: the app's buffer may change after the call.
+TEST_F(TransactionTrackingTest, StringAttribute_KeepsACopyOfTheValue) {
+    std::vector<SQLTCHAR> catalog = {'d', 'b', '1', 0};
+    const std::vector<SQLTCHAR> expected = catalog;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(&dbc_, SQL_ATTR_CURRENT_CATALOG, catalog.data(), SQL_NTS));
+    std::fill(catalog.begin(), catalog.end(), 'X');
+
+    const auto* stored = static_cast<const SQLTCHAR*>(dbc_.attr_map.at(SQL_ATTR_CURRENT_CATALOG).first);
+    EXPECT_TRUE(std::equal(expected.begin(), expected.end(), stored));
 }
