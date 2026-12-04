@@ -1773,7 +1773,9 @@ SQLRETURN RDS_SQLGetDiagField(
             {
                 env = static_cast<ENV*>(Handle);
                 const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
-                if (env->wrapped_env) {
+                // The wrapper's own record first, as in RDS_SQLGetDiagRec: it replaces the base driver's.
+                const bool wrapper_record = env->err && !env->err->sqlstate.empty();
+                if (env->wrapped_env && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = RDS_GetOdbcHelper(nullptr, env);
                     if (odbc_helper && odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1810,7 +1812,8 @@ SQLRETURN RDS_SQLGetDiagField(
                 dbc = static_cast<DBC*>(Handle);
                 env = dbc->env;
                 const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-                if (dbc->wrapped_dbc) {
+                const bool wrapper_record = dbc->err && !dbc->err->sqlstate.empty();
+                if (dbc->wrapped_dbc && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                     if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1848,7 +1851,8 @@ SQLRETURN RDS_SQLGetDiagField(
                 dbc = stmt->dbc;
                 env = dbc->env;
                 const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-                if (stmt->wrapped_stmt) {
+                const bool wrapper_record = stmt->err && !stmt->err->sqlstate.empty();
+                if (stmt->wrapped_stmt && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                     if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1888,7 +1892,8 @@ SQLRETURN RDS_SQLGetDiagField(
 
                 const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
 
-                if (desc->wrapped_desc) {
+                const bool wrapper_record = desc->err && !desc->err->sqlstate.empty();
+                if (desc->wrapped_desc && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                     if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1935,9 +1940,17 @@ SQLRETURN RDS_SQLGetDiagField(
                 case SQL_DIAG_DYNAMIC_FUNCTION_CODE:
                 case SQL_DIAG_ROW_COUNT:
                 {
-                    // If we're calling these at this point
-                    //  we are not connected to an underlying driver
-                    ret = SQL_ERROR;
+                    // Defined for statement handles only. The call that posted the wrapper's record completed no
+                    // statement: no rows, and an unknown statement.
+                    if (HandleType != SQL_HANDLE_STMT) {
+                        ret = SQL_ERROR;
+                    } else if (DiagIdentifier == SQL_DIAG_DYNAMIC_FUNCTION) {
+                        char_value = "";
+                    } else if (DiagIdentifier == SQL_DIAG_DYNAMIC_FUNCTION_CODE) {
+                        *(static_cast<SQLINTEGER*>(DiagInfoPtr)) = SQL_DIAG_UNKNOWN_STATEMENT;
+                    } else {
+                        *(static_cast<SQLLEN*>(DiagInfoPtr)) = 0;
+                    }
                     break;
                 }
                 case SQL_DIAG_NUMBER:
@@ -1970,7 +1983,7 @@ SQLRETURN RDS_SQLGetDiagField(
                     if (RecNumber <= 0) {
                         ret = SQL_ERROR;
                     } else {
-                        *(static_cast<SQLLEN*>(DiagInfoPtr)) = SQL_ROW_NUMBER_UNKNOWN;
+                        *(static_cast<SQLINTEGER*>(DiagInfoPtr)) = SQL_COLUMN_NUMBER_UNKNOWN;
                     }
                     break;
                 }
@@ -2047,23 +2060,31 @@ SQLRETURN RDS_SQLGetDiagField(
                 // A string field needs a BufferLength of 0 or more; nothing is written.
                 ret = SQL_ERROR;
             } else if (char_value) {
+                // BufferLength and *StringLengthPtr count bytes of the app's characters, as RDS_SQLGetDiagRec writes.
+#ifdef UNICODE
+                const bool user_4_byte = env->use_4_bytes_user_app.load();
+                const size_t char_bytes = (user_4_byte ? 2 : 1) * sizeof(SQLTCHAR);
+#else
+                const size_t char_bytes = sizeof(SQLTCHAR);
+#endif
+                // The room in whole characters of the app, the terminator's included
+                const size_t capacity = DiagInfoPtr ? static_cast<size_t>(BufferLength) / char_bytes : 0;
+#ifdef UNICODE
+                len = CopyUTF8ToAppChars(std::string(*char_value), DiagInfoPtr, capacity, user_4_byte);
+#else
                 len = char_value->size();
-                if (DiagInfoPtr) {
-                    const size_t capacity = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
-                    if (capacity > 0) {
-                        const size_t copy_len = std::min(len, capacity - 1);
-                        auto* const out_buf = static_cast<char*>(DiagInfoPtr);
-                        std::copy_n(char_value->begin(), copy_len, out_buf);
-                        out_buf[copy_len] = '\0';
-                    }
-                    if (len >= BufferLength) {
-                        ret = SQL_SUCCESS_WITH_INFO;
-                    }
-                } else {
+                if (capacity > 0) {
+                    const size_t copy_len = std::min(len, capacity - 1);
+                    auto* const out_buf = static_cast<char*>(DiagInfoPtr);
+                    std::copy_n(char_value->begin(), copy_len, out_buf);
+                    out_buf[copy_len] = '\0';
+                }
+#endif
+                if (len >= capacity) {
                     ret = SQL_SUCCESS_WITH_INFO;
                 }
                 if (StringLengthPtr) {
-                    *StringLengthPtr = static_cast<SQLSMALLINT>(len * sizeof(SQLTCHAR));
+                    *StringLengthPtr = static_cast<SQLSMALLINT>(len * char_bytes);
                 }
             }
         }
