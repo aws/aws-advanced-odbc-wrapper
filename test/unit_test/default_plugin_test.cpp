@@ -29,6 +29,7 @@
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/plugin/default_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -289,7 +290,7 @@ TEST_F(DefaultPluginTest, PluginHooks_OtherDatabase_ReachTheBaseDriver) {
     env_.dbc_list.push_back(&dbc);
     STMT stmt;
     stmt.dbc = &dbc;
-    stmt.wrapped_stmt = static_cast<SQLHSTMT>(&fake_handle);
+    OdbcHelper::SetWrappedStmt(&stmt, static_cast<SQLHSTMT>(&fake_handle));
     g_base_calls.clear();
 
     SQLUINTEGER value = 0;

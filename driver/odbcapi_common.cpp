@@ -455,22 +455,7 @@ SQLRETURN SQL_API SQLCancel(
 {
     return OdbcApiGuard::GuardedCall<STMT>("SQLCancel", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancel";
-        if (!HasEnvAccess<STMT>(StatementHandle)) {
-            return SQL_INVALID_HANDLE;
-        }
-        STMT* stmt = static_cast<STMT*>(StatementHandle);
-        const DBC* dbc = stmt->dbc;
-        const ENV* env = dbc->env;
-
-        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-
-        if (!HasWrappedHandle(stmt)) {
-            return SQL_INVALID_HANDLE;
-        }
-        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
-            stmt->wrapped_stmt
-        );
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_SQLCancel(StatementHandle);
     });
 }
 
@@ -481,32 +466,12 @@ SQLRETURN SQL_API SQLCancelHandle(
     return OdbcApiGuard::GuardedCallByType("SQLCancelHandle", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancelHandle";
         DESC* desc;
-        STMT* stmt;
         DBC* dbc;
         ENV* env;
-        RdsLibResult res;
         SQLRETURN ret = SQL_ERROR;
         switch (HandleType) {
             case SQL_HANDLE_STMT:
-                if (!HasEnvAccess<STMT>(Handle)) {
-                    return SQL_INVALID_HANDLE;
-                }
-                {
-                    stmt = static_cast<STMT*>(Handle);
-                    dbc = stmt->dbc;
-                    env = dbc->env;
-
-                    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-
-                    if (!HasWrappedHandle(stmt)) {
-                        return SQL_INVALID_HANDLE;
-                    }
-                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
-                        stmt->wrapped_stmt
-                    );
-                    ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-                }
-                break;
+                return RDS_SQLCancel(Handle);
             case SQL_HANDLE_ENV:
             {
                 if (!HasEnvAccess<ENV>(Handle)) {
@@ -768,11 +733,17 @@ SQLRETURN SQL_API SQLExecute(
         }
         STMT* stmt = static_cast<STMT*>(StatementHandle);
         DBC* dbc = stmt->dbc;
+        // Cancelable from here, also while waiting for dbc->lock
+        CancelState::Scope cancel_scope(stmt->cancel);
 
         // Lock DBC to prevent connection swap race condition
         const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc->lock);
         const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
         ClearError(stmt);
+        // The running call from here; a cancel that came while it waited stops it now, before any plugin runs
+        if (cancel_scope.Enter()) {
+            return RDS_StatementCanceled(stmt);
+        }
 
         SQLRETURN rc = SQL_ERROR;
         if (dbc->plugin_head) {

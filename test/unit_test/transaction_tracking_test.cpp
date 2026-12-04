@@ -22,6 +22,7 @@
 #include "../../driver/driver.h"
 #include "../../driver/odbcapi_rds_helper.h"
 #include "../../driver/plugin/default_plugin.h"
+#include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -97,7 +98,7 @@ protected:
         env_.wrapped_env = static_cast<SQLHENV>(&base_env_);
         Connect(dbc_, base_dbc_);
         stmt_.dbc = &dbc_;
-        stmt_.wrapped_stmt = static_cast<SQLHSTMT>(&base_stmt_);
+        OdbcHelper::SetWrappedStmt(&stmt_, static_cast<SQLHSTMT>(&base_stmt_));
     }
 
     // SQLExecDirect through the chain a connect to another database builds.

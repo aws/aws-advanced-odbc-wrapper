@@ -98,7 +98,7 @@ SQLRETURN FailoverPlugin::Execute(
         // Invalidate statements, but don't fully clean up
         for (STMT* stmt : dbc->stmt_list) {
             const std::lock_guard<std::recursive_mutex> lock_guard_stmt(stmt->lock);
-            stmt->wrapped_stmt = nullptr;
+            OdbcHelper::SetWrappedStmt(stmt, SQL_NULL_HSTMT);
             OdbcHelper::InvalidateImplicitDescriptors(stmt);
             ClearError(stmt);
             stmt->err = std::make_unique<ErrInfo>("Failed to switch to a new connection.", ERR_FAILOVER_FAILED);
