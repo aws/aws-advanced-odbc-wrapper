@@ -952,7 +952,7 @@ SQLRETURN RDS_SQLConnect(
 
     // Connection is already established
     if (CONN_NOT_CONNECTED != dbc->conn_status) {
-        // TODO - Error info
+        dbc->err = std::make_unique<ErrInfo>("SQLConnect - The connection handle is already connected", ERR_CONNECTION_NAME_IN_USE);
         return SQL_ERROR;
     }
 
@@ -1161,8 +1161,8 @@ SQLRETURN RDS_SQLDriverConnect(
 
     // Connection is already established
     if (CONN_NOT_CONNECTED != dbc->conn_status) {
-        // TODO - Error info
         LOG(ERROR) << "Connection handle is already has an existing connection";
+        dbc->err = std::make_unique<ErrInfo>("SQLDriverConnect - The connection handle is already connected", ERR_CONNECTION_NAME_IN_USE);
         return SQL_ERROR;
     }
 
