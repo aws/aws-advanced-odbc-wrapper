@@ -190,6 +190,9 @@ struct STMT {
     std::vector<BoundColBuffer> bound_col_buffers;      // Intercepted WCHAR column bindings
     std::vector<BoundParamBuffer> bound_param_buffers;  // Intercepted WCHAR param bindings
     bool put_data_char_conversion = false;
+    // An SQLExecute or SQLExecDirect returned SQL_NEED_DATA: the SQLParamData that ends its data-at-execution
+    // parameters runs the statement, and its output parameters come back then.
+    bool execute_needs_data = false;
 
     std::unique_ptr<ErrInfo> err;
     char sql_error_called = 0;
