@@ -215,6 +215,27 @@ TEST_F(DefaultPluginTest, DriverConnect_ShortBuffer_ReturnsTerminatedPrefixAnd01
     EXPECT_EQ("01004", dbc.err->sqlstate);
 }
 
+// A reused handle, after SQLDisconnect or a failed connect, starts from the new connection string: a key the
+// earlier string gave or a plugin added doesn't carry over into conn_attr or the output string.
+TEST_F(DefaultPluginTest, DriverConnect_ReusedHandle_StartsFromTheNewString) {
+    const std::string expected = WrapperString();
+    DBC& dbc = NewHandle();
+    std::vector<SQLTCHAR> first = AppString(CONN_STR + ";SSLMODE=require");
+    ASSERT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, first.data(), SQL_NTS, nullptr, 0, nullptr,
+                                                SQL_DRIVER_NOPROMPT));
+    // A port a failover plugin connected to, then what SQLDisconnect leaves
+    dbc.conn_attr.insert_or_assign(KEY_PORT, "6543");
+    dbc.conn_status = CONN_NOT_CONNECTED;
+
+    std::vector<SQLTCHAR> second = AppString(CONN_STR);
+    std::vector<SQLTCHAR> out(1024, FILL);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, second.data(), SQL_NTS, out.data(),
+                                                static_cast<SQLSMALLINT>(out.size()), nullptr, SQL_DRIVER_NOPROMPT));
+    EXPECT_FALSE(dbc.conn_attr.contains("SSLMODE"));
+    EXPECT_FALSE(dbc.conn_attr.contains(KEY_PORT));
+    EXPECT_EQ(expected, Text(out));
+}
+
 #if defined(UNICODE) && !defined(_WIN32)
 // An application with a 4-byte SQLWCHAR, as with iODBC, gets the whole string in a buffer it just fits in, counted
 // in its characters: U+1F600 is one character but two UTF-16 units.
