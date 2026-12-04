@@ -17,6 +17,7 @@
 #include "util/auth_provider.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -2784,6 +2785,99 @@ SQLRETURN RDS_SQLSetCursorName(
     return ret;
 }
 
+#if UNICODE && !defined(_WIN32)
+namespace {
+    constexpr const char* MULTI_ROW_USE = "An array, row-wise binding or a bind offset";
+
+    // The bindings a statement attribute or ODBC 2 option with this value has the base driver use for more than one
+    // row or parameter set, row-wise or at a bind offset: the ARD's, the APD's, or none.
+    enum class MultiRowBindings : std::uint8_t { NONE, ROWS, PARAMS };
+    MultiRowBindings MultiRowBindingsOf(SQLINTEGER attribute, SQLULEN value) {
+        static_assert(SQL_BIND_BY_COLUMN == 0 && SQL_PARAM_BIND_BY_COLUMN == 0);
+        switch (attribute) {
+            case SQL_ATTR_ROW_ARRAY_SIZE:
+            case SQL_ROWSET_SIZE:
+                return value > 1 ? MultiRowBindings::ROWS : MultiRowBindings::NONE;
+            case SQL_ATTR_ROW_BIND_TYPE:
+            case SQL_ATTR_ROW_BIND_OFFSET_PTR:
+                return value != 0 ? MultiRowBindings::ROWS : MultiRowBindings::NONE;
+            case SQL_ATTR_PARAMSET_SIZE:
+                return value > 1 ? MultiRowBindings::PARAMS : MultiRowBindings::NONE;
+            case SQL_ATTR_PARAM_BIND_TYPE:
+            case SQL_ATTR_PARAM_BIND_OFFSET_PTR:
+                return value != 0 ? MultiRowBindings::PARAMS : MultiRowBindings::NONE;
+            default:
+                return MultiRowBindings::NONE;
+        }
+    }
+
+    // The same for an ARD's or APD's header field.
+    bool IsMultiRowDescField(SQLSMALLINT field, SQLPOINTER value) {
+        switch (field) {
+            case SQL_DESC_ARRAY_SIZE:
+                return reinterpret_cast<SQLULEN>(value) > 1;
+            case SQL_DESC_BIND_TYPE:
+            case SQL_DESC_BIND_OFFSET_PTR:
+                return value != nullptr;
+            default:
+                return false;
+        }
+    }
+
+    // Whether the base driver would use the ARD's (rows) or the APD's bindings that way, as its statement attributes
+    // (the descriptor's header) are now. An attribute the base driver doesn't give counts as unset.
+    bool UsesMultiRowBindings(const STMT* stmt, bool rows) {
+        const auto get = [stmt](SQLINTEGER attribute) {
+            SQLULEN value = 0;
+            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetStmtAttr>(stmt->dbc->env->driver_lib_loader, RdsFuncNames::GetStmtAttr,
+                stmt->wrapped_stmt, attribute, &value, static_cast<SQLINTEGER>(sizeof(value)), nullptr
+            );
+            return res.fn_load_success && SQL_SUCCEEDED(res.fn_result) ? value : 0;
+        };
+        if (rows) {
+            return get(SQL_ATTR_ROW_ARRAY_SIZE) > 1 || get(SQL_ROWSET_SIZE) > 1
+                || get(SQL_ATTR_ROW_BIND_TYPE) != SQL_BIND_BY_COLUMN || get(SQL_ATTR_ROW_BIND_OFFSET_PTR) != 0;
+        }
+        return get(SQL_ATTR_PARAMSET_SIZE) > 1 || get(SQL_ATTR_PARAM_BIND_TYPE) != SQL_PARAM_BIND_BY_COLUMN
+            || get(SQL_ATTR_PARAM_BIND_OFFSET_PTR) != 0;
+    }
+}  // namespace
+
+bool RDS_HasOneRowCopies(STMT* stmt, bool rows) {
+    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+    // A parameter bound for data at execution counts: it gets a copy at an execute where its indicator is a length.
+    return rows ? !stmt->bound_col_buffers.empty() : !stmt->bound_param_buffers.empty();
+}
+
+bool RDS_HasOneRowCopies(DESC* desc) {
+    STMT* stmt = desc->stmt;
+    if (stmt == nullptr || !stmt->dbc->plugin_service->GetOdbcHelper()->NeedsConversion()) {
+        return false;
+    }
+    if (desc == stmt->app_row_desc) {
+        return RDS_HasOneRowCopies(stmt, true);
+    }
+    return desc == stmt->app_param_desc && RDS_HasOneRowCopies(stmt, false);
+}
+
+bool RDS_RefuseMultiRowWithCopies(STMT* stmt, SQLINTEGER attribute, SQLULEN value, const char* function) {
+    const MultiRowBindings bindings = MultiRowBindingsOf(attribute, value);
+    if (bindings == MultiRowBindings::NONE || !RDS_HasOneRowCopies(stmt, bindings == MultiRowBindings::ROWS)) {
+        return false;
+    }
+    RDS_WcharCopiesError(stmt, function, MULTI_ROW_USE);
+    return true;
+}
+
+bool RDS_RefuseCopiedBinding(STMT* stmt, bool rows, const char* function) {
+    if (!UsesMultiRowBindings(stmt, rows)) {
+        return false;
+    }
+    RDS_WcharCopiesError(stmt, function, MULTI_ROW_USE);
+    return true;
+}
+#endif
+
 SQLRETURN RDS_SQLSetDescField(
     SQLHDESC       DescriptorHandle,
     SQLSMALLINT    RecNumber,
@@ -2798,12 +2892,21 @@ SQLRETURN RDS_SQLSetDescField(
     const DBC* dbc = desc->dbc;
     const ENV* env = dbc->env;
 
+#if UNICODE && !defined(_WIN32)
+    // Before the descriptor's lock: a statement's lock is taken before its descriptors'.
+    const bool refused = IsMultiRowDescField(FieldIdentifier, ValuePtr) && RDS_HasOneRowCopies(desc);
+#endif
     const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
     ClearError(desc);
 
     if (!HasWrappedHandle(desc)) {
         return SQL_INVALID_HANDLE;
     }
+#if UNICODE && !defined(_WIN32)
+    if (refused) {
+        return RDS_WcharCopiesError(desc, "SQLSetDescField", MULTI_ROW_USE);
+    }
+#endif
 #if UNICODE
     {
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
@@ -2896,6 +2999,11 @@ SQLRETURN RDS_SQLSetStmtAttr(
         default:
             break;
     }
+#if UNICODE && !defined(_WIN32)
+    if (RDS_RefuseMultiRowWithCopies(stmt, Attribute, reinterpret_cast<SQLULEN>(ValuePtr), "SQLSetStmtAttr")) {
+        return SQL_ERROR;
+    }
+#endif
 
     if (stmt->wrapped_stmt) {
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtAttr>(env->driver_lib_loader, RdsFuncNames::SetStmtAttr,

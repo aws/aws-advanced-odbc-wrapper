@@ -49,6 +49,7 @@ namespace {
         std::map<SQLINTEGER, SQLHDESC> implicit;
         SQLHDESC ard = SQL_NULL_HDESC;
         SQLHDESC apd = SQL_NULL_HDESC;
+        std::map<SQLINTEGER, SQLULEN> attrs;  // the other attributes SQLSetStmtAttr set
     };
 
     // The base driver. Handles are ids it never reuses.
@@ -114,8 +115,11 @@ namespace {
         const FakeBaseStmt& base_stmt = desc_base_driver->stmts.at(stmt);
         if (attribute == SQL_ATTR_APP_ROW_DESC || attribute == SQL_ATTR_APP_PARAM_DESC) {
             *static_cast<SQLHDESC*>(value) = attribute == SQL_ATTR_APP_ROW_DESC ? base_stmt.ard : base_stmt.apd;
-        } else {
+        } else if (base_stmt.implicit.contains(attribute)) {
             *static_cast<SQLHDESC*>(value) = base_stmt.implicit.at(attribute);
+        } else {
+            const auto found = base_stmt.attrs.find(attribute);
+            *static_cast<SQLULEN*>(value) = found != base_stmt.attrs.end() ? found->second : 0;
         }
         return SQL_SUCCESS;
     }
@@ -128,6 +132,8 @@ namespace {
             desc_base_driver->desc_sets.emplace_back(attribute, value);
             SQLHDESC& current = attribute == SQL_ATTR_APP_ROW_DESC ? base_stmt.ard : base_stmt.apd;
             current = value != nullptr ? value : base_stmt.implicit[attribute];
+        } else {
+            base_stmt.attrs[attribute] = reinterpret_cast<SQLULEN>(value);
         }
         return SQL_SUCCESS;
     }
@@ -297,6 +303,23 @@ protected:
     SQLRETURN BindParameter(SQLHSTMT stmt) {
         return SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &value_, 0, &indicator_);
     }
+
+#if UNICODE && !defined(_WIN32)
+    SQLTCHAR text_[4] = {};
+
+    SQLRETURN BindTextColumn(SQLHSTMT stmt) {
+        return SQLBindCol(stmt, 1, SQL_C_TCHAR, text_, sizeof(text_), &indicator_);
+    }
+
+    SQLRETURN BindTextParameter(SQLHSTMT stmt) {
+        return SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_TCHAR, SQL_WVARCHAR, 3, 0, text_, sizeof(text_),
+                                &indicator_);
+    }
+
+    static std::string StateOf(const std::unique_ptr<ErrInfo>& err) {
+        return err != nullptr ? err->sqlstate : "no record";
+    }
+#endif
 
     static void Disconnect(DBC* dbc) {
         EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));
@@ -611,3 +634,104 @@ TEST_F(DescriptorTest, DisconnectFreesTheAppsDescriptorsBeforeTheBaseDisconnect)
 
     EXPECT_EQ((std::vector<std::string>{"desc", "disconnect"}), desc_base_driver->order);
 }
+
+#if UNICODE && !defined(_WIN32)
+namespace {
+    // An attribute that has the base driver use a binding for more than one row or parameter set, row-wise or at a
+    // bind offset: the value that does, the one that keeps one row by column, and whether it's the ARD's (columns).
+    struct MultiRowSetting {
+        SQLINTEGER attribute;
+        SQLULEN value;
+        SQLULEN one_row;
+        bool rows;
+    };
+
+    std::vector<MultiRowSetting> MultiRowSettings(SQLULEN* offset) {
+        const auto offset_value = reinterpret_cast<SQLULEN>(offset);
+        return {{SQL_ATTR_ROW_ARRAY_SIZE, 2, 1, true},
+                {SQL_ROWSET_SIZE, 2, 1, true},
+                {SQL_ATTR_ROW_BIND_TYPE, 16, SQL_BIND_BY_COLUMN, true},
+                {SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_value, 0, true},
+                {SQL_ATTR_PARAMSET_SIZE, 2, 1, false},
+                {SQL_ATTR_PARAM_BIND_TYPE, 16, SQL_PARAM_BIND_BY_COLUMN, false},
+                {SQL_ATTR_PARAM_BIND_OFFSET_PTR, offset_value, 0, false}};
+    }
+}  // namespace
+
+// When the widths differ, the base driver gets one-row copies of the SQL_C_WCHAR bindings. While there are copies, an
+// array size above 1, row-wise binding or a bind offset (a statement attribute, an ODBC 2 function, or the ARD's or
+// APD's header), and SQLSetPos updates and SQLBulkOperations through the column copies are SQL_ERROR with HYC00, and
+// the base driver doesn't get them. It got them, and read and wrote rows past the copies. The parameter is bound for
+// data at execution: it gets its copy at an execute where its indicator is a length.
+TEST_F(DescriptorTest, MultiRowAndPositionedUseOfWideCharacterCopiesIsRefused) {
+    env_.use_4_bytes_user_app = true;
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    EXPECT_EQ(SQL_SUCCESS, BindTextColumn(stmt));
+    indicator_ = SQL_DATA_AT_EXEC;
+    EXPECT_EQ(SQL_SUCCESS, BindTextParameter(stmt));
+    SQLULEN offset = 0;
+    SQLULEN processed = 0;
+
+    for (const MultiRowSetting& setting : MultiRowSettings(&offset)) {
+        EXPECT_EQ(SQL_ERROR, RDS_SQLSetStmtAttr(stmt, setting.attribute, reinterpret_cast<SQLPOINTER>(setting.value), 0))
+            << setting.attribute;
+        EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err)) << setting.attribute;
+    }
+    EXPECT_TRUE(desc_base_driver->stmts.at(AsStmt(stmt)->wrapped_stmt).attrs.empty());
+    EXPECT_EQ(SQL_ERROR, SQLSetStmtOption(stmt, SQL_ROWSET_SIZE, 2));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+    EXPECT_EQ(SQL_ERROR, SQLParamOptions(stmt, 2, &processed));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+    EXPECT_EQ(SQL_ERROR, SQLSetScrollOptions(stmt, SQL_CONCUR_READ_ONLY, SQL_SCROLL_STATIC, 2));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+    SQLHDESC ard = GetDesc(stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC apd = GetDesc(stmt, SQL_ATTR_APP_PARAM_DESC);
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetDescField(ard, 0, SQL_DESC_ARRAY_SIZE, reinterpret_cast<SQLPOINTER>(2), 0));
+    EXPECT_EQ("HYC00", StateOf(AsDesc(ard)->err));
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetDescField(apd, 0, SQL_DESC_BIND_OFFSET_PTR, &offset, 0));
+    EXPECT_EQ("HYC00", StateOf(AsDesc(apd)->err));
+    EXPECT_EQ(SQL_ERROR, SQLSetPos(stmt, 1, SQL_UPDATE, SQL_LOCK_NO_CHANGE));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+    EXPECT_EQ(SQL_ERROR, SQLBulkOperations(stmt, SQL_ADD));
+    EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+
+    // One row by column stays fine.
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, reinterpret_cast<SQLPOINTER>(1), 0));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    Disconnect(dbc);
+}
+
+// The other way round: while one of those is set, a SQL_C_WCHAR binding that would get a copy (here a parameter's for
+// data at execution) is SQL_ERROR with HYC00 and doesn't reach the base driver. With matched widths there are no
+// copies, and the binding is taken.
+TEST_F(DescriptorTest, WideCharacterBindingIsRefusedWhileMultiRowUseIsSet) {
+    indicator_ = SQL_DATA_AT_EXEC;
+    for (const bool four_byte_app : {false, true}) {
+        SCOPED_TRACE(four_byte_app ? "4-byte app" : "matched widths");
+        env_.use_4_bytes_user_app = four_byte_app;
+        DBC* dbc = Connect(&base_dbc_);
+        SQLHSTMT stmt = AllocStmt(dbc);
+        SQLULEN offset = 0;
+
+        for (const MultiRowSetting& setting : MultiRowSettings(&offset)) {
+            SCOPED_TRACE(setting.attribute);
+            EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, setting.attribute, reinterpret_cast<SQLPOINTER>(setting.value),
+                                                      0));
+            const size_t bound = desc_base_driver->bound.size();
+            const SQLRETURN ret = setting.rows ? BindTextColumn(stmt) : BindTextParameter(stmt);
+            if (four_byte_app) {
+                EXPECT_EQ(SQL_ERROR, ret);
+                EXPECT_EQ("HYC00", StateOf(AsStmt(stmt)->err));
+                EXPECT_EQ(bound, desc_base_driver->bound.size());
+            } else {
+                EXPECT_EQ(SQL_SUCCESS, ret);
+            }
+            EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, setting.attribute,
+                                                      reinterpret_cast<SQLPOINTER>(setting.one_row), 0));
+        }
+        EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+        Disconnect(dbc);
+    }
+}
+#endif
