@@ -517,6 +517,23 @@ TEST_F(ErrorHandlingTest, SetCursorName_KeepsNameLengthCharactersOfANonAsciiName
 }
 #endif // UNICODE
 
+// A connect on a connected handle fails with 08002 and leaves the connection's attributes as they are.
+TEST_F(ErrorHandlingTest, Connect_OnAConnectedHandle_Posts08002) {
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->conn_attr = {{KEY_SERVER, "live.example.com"}};
+    SQLTCHAR dsn[] = {'D', 'S', 'N', '=', 'x', 0};  // The SQLDriverConnect string; dsn + 4 is the DSN name
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLConnect(dbc_, dsn + 4, SQL_NTS, nullptr, 0, nullptr, 0));
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("08002", dbc_->err->sqlstate);
+
+    dbc_->err.reset();
+    EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(dbc_, nullptr, dsn, SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("08002", dbc_->err->sqlstate);
+    EXPECT_EQ("live.example.com", dbc_->conn_attr[KEY_SERVER]);
+}
+
 namespace {
 
 class ExecuteRecordingPlugin : public BasePlugin {
