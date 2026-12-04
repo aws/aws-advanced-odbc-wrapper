@@ -204,10 +204,20 @@ SQLRETURN DefaultPlugin::Execute(
         // Cursor Name
         const std::string cursor_name = stmt->cursor_name;
 #if UNICODE
-        const std::vector<uint16_t> cursor_name_vector = ConvertUTF8ToUTF16(cursor_name);
-        SQLTCHAR* cursor_name_sqltchar = const_cast<SQLTCHAR *>(reinterpret_cast<const SQLTCHAR *>(cursor_name_vector.data()));
+        // The converted name must outlive the call below
+        std::wstring cursor_name_wide;
+        std::vector<uint16_t> cursor_name_vector;
+        SQLTCHAR* cursor_name_sqltchar = nullptr;
+        if (this->odbc_helper_->GetUse4BytesBaseDriver()) {
+            // A 4-byte base driver reads 4-byte characters up to a 4-byte terminator
+            cursor_name_wide = ConvertUTF8ToWString(cursor_name);
+            cursor_name_sqltchar = const_cast<SQLTCHAR *>(reinterpret_cast<const SQLTCHAR *>(cursor_name_wide.c_str()));
+        } else {
+            cursor_name_vector = ConvertUTF8ToUTF16(cursor_name);
+            cursor_name_sqltchar = const_cast<SQLTCHAR *>(reinterpret_cast<const SQLTCHAR *>(cursor_name_vector.data()));
+        }
         res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetCursorName>(env->driver_lib_loader, RdsFuncNames::SetCursorName,
-            stmt->wrapped_stmt, cursor_name_sqltchar, cursor_name.length()
+            stmt->wrapped_stmt, cursor_name_sqltchar, SQL_NTS
         );
 #else
         res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetCursorName>(env->driver_lib_loader, RdsFuncNames::SetCursorName,
