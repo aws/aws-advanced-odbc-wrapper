@@ -17,9 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** A password passed to `SQLConnect` is used as is. A password URL-encoded to work around psqlODBC's URL-decoding must now be passed unencoded
 - **Breaking:** Curly braces stored in a DSN value are part of the value: the value is passed to the underlying driver as stored, enclosed in braces only when it contains `;` or starts with `{`. Previously the braces reached psqlODBC, which removed them
 - The output connection string of `SQLDriverConnect` keeps the curly braces the application wrote, and encloses other values in braces when they contain `;` or start with `{`
-
-### Changed
-
 - Removed the ICU dependency. UTF-8/UTF-16/UTF-32 conversion is now done in-house (`driver/util/utf_conversion.h`), so the driver no longer needs `libicu` installed or shipped; malformed input is replaced with U+FFFD. Connection string keys and option values are now upper-cased for ASCII characters only
 
 ### Fixed

@@ -247,7 +247,7 @@ TEST_F(IamAuthPluginTest, Connect_Fail_CacheHit_NonAccessError_NoRetry) {
 // A failed token generation must fail the connect, not reach the server with an empty password.
 TEST_F(IamAuthPluginTest, Connect_EmptyToken_Fails) {
     EXPECT_CALL(*mock_auth_provider_, GetToken(testing::_, testing::_, testing::_, testing::_,
-        testing::_, testing::_, testing::_))
+        testing::_, testing::_))
         .Times(testing::Exactly(1))
         .WillOnce(testing::Return(std::pair<std::string, bool>("", false)));
     EXPECT_CALL(*mock_base_plugin_, Connect(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
@@ -264,7 +264,7 @@ TEST_F(IamAuthPluginTest, Connect_EmptyToken_Fails) {
 // The retry after a cached token's access error must not connect with an empty fresh token either.
 TEST_F(IamAuthPluginTest, Connect_CacheHit_AccessError_EmptyFreshToken_Fails) {
     EXPECT_CALL(*mock_auth_provider_, GetToken(testing::_, testing::_, testing::_, testing::_,
-        testing::_, testing::_, testing::_))
+        testing::_, testing::_))
         .Times(testing::Exactly(2))
         .WillOnce(testing::Return(std::pair<std::string, bool>("cached_token", true)))
         .WillOnce(testing::Return(std::pair<std::string, bool>("", false)));
