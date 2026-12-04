@@ -516,6 +516,30 @@ TEST_F(ErrorHandlingTest, ExecDirect_ZeroTextLengthReturnsInvalidLength) {
     EXPECT_FALSE(plugin.executed);
 }
 
+// An empty or null text runs nothing: the plugin chain would take an empty text for SQLExecute.
+TEST_F(ErrorHandlingTest, ExecDirect_EmptyTextRunsNothing) {
+    ExecuteRecordingPlugin plugin;
+    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
+    dbc_->plugin_head = &plugin;
+    SQLTCHAR empty[] = {0};
+    SQLTCHAR lead_nul[] = {0, 'x', 0};
+    const struct {
+        SQLTCHAR* text;
+        SQLINTEGER length;
+        const char* sqlstate;
+    } cases[] = {
+        {empty, SQL_NTS, "HY090"},
+        {lead_nul, 2, "HY090"},
+        {nullptr, SQL_NTS, "HY009"},
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(SQL_ERROR, RDS_SQLExecDirect(stmt_, c.text, c.length)) << c.sqlstate;
+        ASSERT_TRUE(stmt_->err);
+        EXPECT_EQ(c.sqlstate, stmt_->err->sqlstate);
+    }
+    EXPECT_FALSE(plugin.executed);
+}
+
 #ifndef UNICODE
 // An ANSI app's lengths count bytes, and the text is read no further: "COMMITX" with a TextLength of 6 is a COMMIT.
 TEST_F(ErrorHandlingTest, ExecDirect_AnsiChainGetsTextLengthBytes) {

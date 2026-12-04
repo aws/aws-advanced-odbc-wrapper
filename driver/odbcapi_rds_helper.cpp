@@ -1295,33 +1295,35 @@ SQLRETURN RDS_SQLExecDirect(
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
 
-    // ODBC: HY090; an empty text would run the statement prepared on the handle.
+    // ODBC: HY009 for a null text; HY090 for an invalid length. An empty text would run the statement prepared on
+    // the handle.
+    if (StatementText == nullptr) {
+        stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - StatementText is a null pointer", ERR_INVALID_USE_OF_NULL_POINTER);
+        return SQL_ERROR;
+    }
     if (TextLength != SQL_NTS && TextLength <= 0) {
         stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - Invalid string or buffer length", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
         return SQL_ERROR;
     }
 
-    SQLTCHAR* stmt_text = StatementText;
 #if UNICODE
     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-    std::vector<uint16_t> stmt_utf16;
-    if (StatementText) {
-        const std::string utf8 = ConvertUserAppToUTF8(
-            odbc_helper->GetUse4BytesUserApp(), StatementText, TextLength);
-        // Plugin chain expects UTF16
-        stmt_utf16 = ConvertUTF8ToUTF16(utf8);
-        stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_utf16.data());
-    }
+    const std::string utf8 = ConvertUserAppToUTF8(
+        odbc_helper->GetUse4BytesUserApp(), StatementText, TextLength);
+    // Plugin chain expects UTF16
+    std::vector<uint16_t> stmt_utf16 = ConvertUTF8ToUTF16(utf8);
+    SQLTCHAR* stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_utf16.data());
     const SQLINTEGER text_length = TextLength;
 #else
     // The chain reads the text to its NUL, so it gets the TextLength bytes as a terminated copy, with their length.
-    std::string stmt_ansi;
-    if (StatementText) {
-        stmt_ansi = AnsiAppText(StatementText, TextLength);
-        stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_ansi.data());
-    }
-    const SQLINTEGER text_length = StatementText ? static_cast<SQLINTEGER>(stmt_ansi.size()) : TextLength;
+    std::string stmt_ansi = AnsiAppText(StatementText, TextLength);
+    SQLTCHAR* stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_ansi.data());
+    const auto text_length = static_cast<SQLINTEGER>(stmt_ansi.size());
 #endif
+    if (stmt_text[0] == 0) {
+        stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - Invalid string or buffer length", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
+    }
 
     if (dbc->plugin_head) {
         return dbc->plugin_head->Execute(StatementHandle, stmt_text, text_length);
