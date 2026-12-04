@@ -38,6 +38,7 @@
 #include "../../driver/driver.h"
 #include "../../driver/odbcapi.h"
 #include "../../driver/odbcapi_rds_helper.h"
+#include "../../driver/plugin/default_plugin.h"
 #include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
@@ -57,6 +58,7 @@ namespace {
         std::map<SQLHDESC, SQLHDBC> descs;  // live descriptors, the implicit ones too, and their connection
         std::vector<std::pair<SQLINTEGER, SQLPOINTER>> desc_sets;  // SQLSetStmtAttr's ARD and APD values
         std::vector<SQLHDESC> bound;  // the descriptor each SQLBindCol and SQLBindParameter wrote to
+        bool fail_desc_allocs = false;
         int desc_frees = 0;
     };
     std::unique_ptr<FakeDescBaseDriver> desc_base_driver;
@@ -66,6 +68,9 @@ namespace {
     }
 
     SQLRETURN FakeAllocHandle(SQLSMALLINT type, SQLHANDLE input, SQLHANDLE* output) {
+        if (type == SQL_HANDLE_DESC && desc_base_driver->fail_desc_allocs) {
+            return SQL_ERROR;
+        }
         *output = NextBaseHandle();
         if (type == SQL_HANDLE_DESC) {
             desc_base_driver->descs[*output] = input;
@@ -136,6 +141,14 @@ namespace {
         return SQL_SUCCESS;
     }
 
+    SQLRETURN FakeExecute(SQLHSTMT /*stmt*/) {
+        return SQL_SUCCESS;
+    }
+
+    SQLRETURN FakeSetCursorName(SQLHSTMT /*stmt*/, SQLTCHAR* /*name*/, SQLSMALLINT /*length*/) {
+        return SQL_SUCCESS;
+    }
+
     SQLRETURN FakeGetDescField(SQLHDESC /*desc*/, SQLSMALLINT /*record*/, SQLSMALLINT /*field*/, SQLPOINTER /*value*/,
                                SQLINTEGER /*length*/, SQLINTEGER* /*out_length*/) {
         return SQL_SUCCESS;
@@ -179,6 +192,8 @@ namespace {
                 {RdsFuncNames::SetStmtAttr, AsFuncHandle(&FakeSetStmtAttr)},
                 {RdsFuncNames::BindCol, AsFuncHandle(&FakeBindCol)},
                 {RdsFuncNames::BindParameter, AsFuncHandle(&FakeBindParameter)},
+                {RdsFuncNames::Execute, AsFuncHandle(&FakeExecute)},
+                {RdsFuncNames::SetCursorName, AsFuncHandle(&FakeSetCursorName)},
                 {RdsFuncNames::GetDescField, AsFuncHandle(&FakeGetDescField)},
                 {RdsFuncNames::GetDescRec, AsFuncHandle(&FakeGetDescRec)},
                 {RdsFuncNames::SetDescField, AsFuncHandle(&FakeSetDescField)},
@@ -495,5 +510,59 @@ TEST_F(DescriptorTest, FreeingAnExplicitDescriptorPutsItsStatementsBackOnTheirIm
               desc_base_driver->bound);
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, insert_stmt));
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, fetch_stmt));
+    Disconnect(dbc);
+}
+
+// After failover or a read/write splitting switch, the statement's new base statement gets the explicit ARD and APD as
+// base descriptors on the new base connection, also one set while it had no base statement. It got neither (and
+// before that, the wrapper's DESC).
+TEST_F(DescriptorTest, NewBaseStatementGetsTheExplicitDescriptorsOnTheNewConnection) {
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC ard = AllocDesc(dbc);
+    SQLHDESC apd = AllocDesc(dbc);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, ard, SQL_IS_POINTER));
+    // What failover's reconnect does: the connection's base handles go, and it gets a new base connection.
+    odbc_helper_->Disconnect(dbc);
+    dbc->wrapped_dbc = &other_base_dbc_;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_PARAM_DESC, apd, SQL_IS_POINTER));
+
+    DefaultPlugin plugin(dbc);
+    EXPECT_EQ(SQL_SUCCESS, plugin.Execute(stmt, nullptr, 0));
+
+    ASSERT_NE(nullptr, AsStmt(stmt)->wrapped_stmt);
+    const FakeBaseStmt& base_stmt = desc_base_driver->stmts.at(AsStmt(stmt)->wrapped_stmt);
+    EXPECT_EQ(AsDesc(ard)->wrapped_desc, base_stmt.ard);
+    EXPECT_EQ(AsDesc(apd)->wrapped_desc, base_stmt.apd);
+    EXPECT_EQ(&other_base_dbc_, desc_base_driver->descs.at(base_stmt.ard));
+    EXPECT_EQ(&other_base_dbc_, desc_base_driver->descs.at(base_stmt.apd));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, ard));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, apd));
+    Disconnect(dbc);
+}
+
+// A new base statement that can't get the explicit ARD fails the call and is dropped, so the next call tries again,
+// instead of running with the implicit ARD.
+TEST_F(DescriptorTest, NewBaseStatementWithoutItsExplicitDescriptorIsDropped) {
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC ard = AllocDesc(dbc);
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, ard, SQL_IS_POINTER));
+    odbc_helper_->Disconnect(dbc);
+    dbc->wrapped_dbc = &other_base_dbc_;
+    DefaultPlugin plugin(dbc);
+
+    desc_base_driver->fail_desc_allocs = true;
+    EXPECT_EQ(SQL_ERROR, plugin.Execute(stmt, nullptr, 0));
+    EXPECT_EQ(nullptr, AsStmt(stmt)->wrapped_stmt);
+    EXPECT_TRUE(desc_base_driver->stmts.empty());
+
+    desc_base_driver->fail_desc_allocs = false;
+    EXPECT_EQ(SQL_SUCCESS, plugin.Execute(stmt, nullptr, 0));
+    ASSERT_NE(nullptr, AsStmt(stmt)->wrapped_stmt);
+    EXPECT_EQ(AsDesc(ard)->wrapped_desc, desc_base_driver->stmts.at(AsStmt(stmt)->wrapped_stmt).ard);
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, ard));
     Disconnect(dbc);
 }
