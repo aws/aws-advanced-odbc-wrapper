@@ -836,3 +836,12 @@ TEST_F(ErrorHandlingTest, GetConnectAttr_BeforeConnectIntegerSetWithAnIsLength) 
     EXPECT_EQ(SQL_SUCCESS, RDS_GetConnectAttr(dbc_, SQL_ATTR_QUIET_MODE, &window, 0, nullptr));
     EXPECT_EQ(static_cast<SQLPOINTER>(&timeout), window);
 }
+
+// An ODBC environment attribute set with an SQL_IS_* length is written back as its SQLUINTEGER.
+TEST_F(ErrorHandlingTest, GetEnvAttr_ReadsAnAttributeSetWithAnIsLength) {
+    SQLUINTEGER version = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetEnvAttr(env_, SQL_ATTR_ODBC_VERSION, reinterpret_cast<SQLPOINTER>(SQL_OV_ODBC3),
+        SQL_IS_INTEGER));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetEnvAttr(env_, SQL_ATTR_ODBC_VERSION, &version, 0, nullptr));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_OV_ODBC3), version);
+}
