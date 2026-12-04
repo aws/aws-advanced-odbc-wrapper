@@ -19,11 +19,16 @@
 #include <sql.h>
 #include <sqlext.h>
 
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -172,8 +177,9 @@ namespace {
 class DescriptorTest : public testing::Test {
 protected:
     ENV env_;
-    // The base connection handle; only its address is used.
+    // The base connection handles; only their addresses are used.
     int base_dbc_ = 0;
+    int other_base_dbc_ = 0;
     std::shared_ptr<OdbcHelper> odbc_helper_;
 
     void SetUp() override {
@@ -276,5 +282,60 @@ TEST_F(DescriptorTest, DescriptorFunctionsClearTheDescriptorsRecord) {
 
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, target));
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, desc));
+    Disconnect(dbc);
+}
+
+// SQLCopyDesc changes only the target's fields. It moved the target into the source connection's list and onto that
+// connection: a statement's implicit descriptor was then freed again by that connection's teardown after its statement
+// freed it, and an explicit one by a connection other than its own.
+TEST_F(DescriptorTest, CopyLeavesTheTargetOnItsOwnConnection) {
+    DBC* source_dbc = Connect(&base_dbc_);
+    DBC* target_dbc = Connect(&other_base_dbc_);
+    SQLHSTMT source_stmt = AllocStmt(source_dbc);
+    SQLHSTMT target_stmt = AllocStmt(target_dbc);
+    SQLHDESC source = GetDesc(source_stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC implicit_target = GetDesc(target_stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC explicit_target = AllocDesc(target_dbc);
+
+    EXPECT_EQ(SQL_SUCCESS, SQLCopyDesc(source, implicit_target));
+    EXPECT_EQ(SQL_SUCCESS, SQLCopyDesc(source, explicit_target));
+
+    ASSERT_TRUE(source_dbc->desc_list.empty());
+    ASSERT_EQ(std::list<DESC*>{AsDesc(explicit_target)}, target_dbc->desc_list);
+    EXPECT_EQ(target_dbc, AsDesc(implicit_target)->dbc);
+    EXPECT_EQ(target_dbc, AsDesc(explicit_target)->dbc);
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, source_stmt));
+    Disconnect(source_dbc);
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, target_stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, explicit_target));
+    Disconnect(target_dbc);
+}
+
+// SQLCopyDesc takes both descriptors' locks at once, so it doesn't hold the source's while it waits for the target's
+// (here the test holds it). Taking the source's, then the target's, SQLCopyDesc(A, B) and SQLCopyDesc(B, A) on two
+// threads could deadlock.
+TEST_F(DescriptorTest, CopyDoesntHoldTheSourceWhileItWaitsForTheTarget) {
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHDESC source = AllocDesc(dbc);
+    SQLHDESC target = AllocDesc(dbc);
+    std::future<SQLRETURN> copied;
+    {
+        const std::lock_guard<std::recursive_mutex> target_lock(AsDesc(target)->lock);
+        copied = std::async(std::launch::async, [source, target] { return SQLCopyDesc(source, target); });
+        EXPECT_EQ(std::future_status::timeout, copied.wait_for(std::chrono::milliseconds(100)));
+        // Taking both, the copy holds the source's lock only for a moment before it waits.
+        bool source_free = false;
+        for (int attempt = 0; attempt < 50 && !source_free; ++attempt) {
+            const std::unique_lock<std::recursive_mutex> source_lock(AsDesc(source)->lock, std::try_to_lock);
+            source_free = source_lock.owns_lock();
+            if (!source_free) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+        EXPECT_TRUE(source_free);
+    }
+    EXPECT_EQ(SQL_SUCCESS, copied.get());
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, source));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, target));
     Disconnect(dbc);
 }
