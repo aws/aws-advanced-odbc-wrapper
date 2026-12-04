@@ -191,6 +191,31 @@ namespace {
         return in_length >= 0 ? std::string(chars, strnlen(chars, static_cast<size_t>(in_length))) : std::string(chars);
     }
 #endif
+
+    // The widest SQLWCHAR, in bytes
+    constexpr size_t STORED_CHAR_BYTES = 4;
+
+    // A copy of a string attribute value: its bytes, zero-padded to whole STORED_CHAR_BYTES characters and followed by
+    // STORED_CHAR_BYTES zero bytes, so it ends inside the copy whatever the width it is read in. Without a length (any
+    // length below 0) the value ends at the first NUL character of char_bytes bytes.
+    std::vector<SQLTCHAR> CopyAttributeString(const SQLTCHAR* in, SQLINTEGER length, size_t char_bytes)
+    {
+        size_t bytes = 0;
+        if (length >= 0) {
+            bytes = static_cast<size_t>(length);
+        } else {
+            const size_t step = char_bytes / sizeof(SQLTCHAR);
+            size_t chars = 0;
+            while (!std::all_of(in + (chars * step), in + ((chars + 1) * step), [](SQLTCHAR part) { return part == 0; })) {
+                chars++;
+            }
+            bytes = chars * char_bytes;
+        }
+        const size_t padded = (((bytes + STORED_CHAR_BYTES - 1) / STORED_CHAR_BYTES) + 1) * STORED_CHAR_BYTES;
+        std::vector<SQLTCHAR> copy(padded / sizeof(SQLTCHAR), 0);
+        std::memcpy(copy.data(), in, bytes);
+        return copy;
+    }
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -719,7 +744,29 @@ SQLRETURN RDS_SQLSetConnectAttr(
             ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
         }
     }
-    dbc->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
+    // A string value is kept as a copy: the app's buffer needn't outlive this call, and the value is read back by
+    // SQLGetConnectAttr before a connect and applied to the base driver at each connect. Not in the Unicode driver for
+    // SQL_NTS before a connect: the app's character width is known only from a connect, and unixODBC passes the value
+    // it saved then as 1-byte text, in a buffer it keeps until the handle is freed.
+#ifdef UNICODE
+    const bool copy_value = StringLength >= 0 || dbc->wrapped_dbc != SQL_NULL_HDBC;
+#else
+    const bool copy_value = true;
+#endif
+    SQLPOINTER stored_value = ValuePtr;
+    if (ValuePtr && OdbcHelper::IsStringConnectAttr(Attribute) && copy_value) {
+#ifdef UNICODE
+        const size_t char_bytes = (env->use_4_bytes_user_app.load() ? 2 : 1) * sizeof(SQLTCHAR);
+#else
+        const size_t char_bytes = sizeof(SQLTCHAR);
+#endif
+        std::vector<SQLTCHAR>& copy = dbc->attr_strings[Attribute];
+        copy = CopyAttributeString(static_cast<const SQLTCHAR*>(ValuePtr), StringLength, char_bytes);
+        stored_value = copy.data();
+    } else {
+        dbc->attr_strings.erase(Attribute);
+    }
+    dbc->attr_map.insert_or_assign(Attribute, std::make_pair(stored_value, StringLength));
 
     if (SQL_ATTR_AUTOCOMMIT == Attribute) {
         const bool was_auto_commit = dbc->auto_commit;

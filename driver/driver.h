@@ -126,6 +126,8 @@ struct DBC {
 
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
+    // The copies of string values that attr_map points to
+    std::map<SQLINTEGER, std::vector<SQLTCHAR>> attr_strings;
 
     // Connection Information, i.e. Server, Port, UID, Pass, Plugin Info, etc
     std::map<std::string, std::string> conn_attr;  // Key, Value
