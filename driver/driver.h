@@ -63,6 +63,8 @@
 #include <vector>
 
 #include "error.h"
+#include "util/base_handle_guard.h"
+#include "util/cancel_state.h"
 
 /* Forward Declarations */
 struct ENV;
@@ -120,6 +122,8 @@ struct DBC {
     uint16_t unnamed_cursor_count;
     std::list<DESC*> desc_list;
     SQLHDBC wrapped_dbc = SQL_NULL_HDBC;
+    // Guards the statements' base handles against a concurrent SQLCancel (see STMT::wrapped_stmt)
+    BaseHandleGuard base_handles;
     CONN_STATUS conn_status;
     TRANSACTION_STATUS transaction_status;
     bool auto_commit = true;  // By default, drivers will be in auto commit mode
@@ -172,7 +176,13 @@ struct STMT {
     // TODO - Do we need lock?
     std::recursive_mutex lock;
     DBC* dbc;
-    SQLHSTMT wrapped_stmt = SQL_NULL_HSTMT;
+    // The running SQLExecDirect or SQLExecute, for an SQLCancel from another thread
+    CancelState cancel;
+    // SQLCancel reads it from another thread without `lock`: stored and nulled only through dbc->base_handles
+    // (OdbcHelper::SetWrappedStmt, FreeWrappedStmt, ReleaseBaseHandles), which also hands the frees and base
+    // disconnects the driver makes during a call (failover, read/write splitting) to a cancel still in the base driver.
+    // Readers that hold `lock` need nothing more.
+    WrappedStmt wrapped_stmt;
 
     DESC* app_row_desc = SQL_NULL_HANDLE;
     DESC* app_param_desc = SQL_NULL_HANDLE;

@@ -27,6 +27,7 @@
 #include "../../driver/error.h"
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -862,7 +863,7 @@ void ConnectFourByteApp(ENV* env, DBC* dbc, STMT* stmt, DESC* desc) {
     dbc->plugin_service = std::make_shared<PluginService>(env->driver_lib_loader, env,
         std::map<std::string, std::string>{}, "");
     dbc->wrapped_dbc = &base_handle;
-    stmt->wrapped_stmt = &base_handle;
+    OdbcHelper::SetWrappedStmt(stmt, &base_handle);
     desc->wrapped_desc = &base_handle;
     base_text.clear();
 }

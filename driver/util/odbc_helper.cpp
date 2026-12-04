@@ -30,48 +30,32 @@ OdbcHelper::OdbcHelper(const std::shared_ptr<RdsLibLoader> &lib_loader, const EN
 void OdbcHelper::Disconnect(DBC* dbc) {
     if (dbc) {
         const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-        // Cleanup tracked underlying statements; NULL handles crash some base drivers.
-        const std::list<STMT*> stmt_list = dbc->stmt_list;
-        for (STMT* stmt : stmt_list) {
-            const std::lock_guard<std::recursive_mutex> stmt_lock(stmt->lock);
-            try {
-                if (stmt->wrapped_stmt) {
-                    RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(this->lib_loader_, RdsFuncNames::FreeHandle,
-                        SQL_HANDLE_STMT, stmt->wrapped_stmt
-                    );
-                    stmt->wrapped_stmt = SQL_NULL_HSTMT;
-                }
-                InvalidateImplicitDescriptors(stmt);
-            } catch (const std::exception& ex) {
-                LOG(ERROR) << "Exception while cleaning up statements for disconnects: " << ex.what();
-            }
-        }
-        // and underlying descriptors
-        FreeWrappedDescs(this->lib_loader_, dbc);
-        if (dbc->wrapped_dbc) {
-            try {
-                RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(this->lib_loader_, RdsFuncNames::Disconnect,
-                    dbc->wrapped_dbc
-                );
-                dbc->wrapped_dbc = SQL_NULL_HDBC;
-            } catch (const std::exception& ex) {
-                LOG(ERROR) << "Exception while disconnecting: " << ex.what();
-            }
-        }
+        ReleaseBaseHandles(this->lib_loader_, dbc, false);
     }
 }
 
-void OdbcHelper::FreeWrappedDescs(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC* dbc) {
-    const std::list<DESC*> desc_list = dbc->desc_list;
-    for (DESC* desc : desc_list) {
-        const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
-        try {
+namespace {
+    // Nulls the base descriptors of the descriptors the app allocated on the connection and returns them.
+    std::vector<SQLHDESC> TakeWrappedDescs(DBC* dbc) {
+        std::vector<SQLHDESC> wrapped_descs;
+        const std::list<DESC*> desc_list = dbc->desc_list;
+        for (DESC* desc : desc_list) {
+            const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
             if (desc->wrapped_desc) {
-                RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
-                    SQL_HANDLE_DESC, desc->wrapped_desc
-                );
+                wrapped_descs.push_back(desc->wrapped_desc);
                 desc->wrapped_desc = SQL_NULL_HDESC;
             }
+        }
+        return wrapped_descs;
+    }
+}  // namespace
+
+void OdbcHelper::FreeWrappedDescs(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC* dbc) {
+    for (const SQLHDESC wrapped_desc : TakeWrappedDescs(dbc)) {
+        try {
+            RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                SQL_HANDLE_DESC, wrapped_desc
+            );
         } catch (const std::exception& ex) {
             LOG(ERROR) << "Exception while cleaning up descriptors for disconnects: " << ex.what();
         }
@@ -86,6 +70,65 @@ void OdbcHelper::InvalidateImplicitDescriptors(STMT* stmt) {
             desc->wrapped_desc = SQL_NULL_HDESC;
         }
     }
+}
+
+void OdbcHelper::SetWrappedStmt(STMT* stmt, SQLHSTMT wrapped_stmt) {
+    stmt->dbc->base_handles.Store(stmt->wrapped_stmt, wrapped_stmt);
+}
+
+void OdbcHelper::FreeWrappedStmt(const std::shared_ptr<RdsLibLoader>& lib_loader, STMT* stmt) {
+    if (const SQLHSTMT wrapped_stmt = stmt->dbc->base_handles.Detach(stmt->wrapped_stmt)) {
+        stmt->dbc->base_handles.RunOrDefer([lib_loader, wrapped_stmt] {
+            RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                SQL_HANDLE_STMT, wrapped_stmt
+            );
+        });
+    }
+}
+
+SQLHDBC OdbcHelper::ReleaseBaseHandles(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC* dbc, bool free_base_dbc) {
+    // Underlying statements; NULL handles crash some base drivers.
+    std::vector<SQLHSTMT> wrapped_stmts;
+    const std::list<STMT*> stmt_list = dbc->stmt_list;
+    for (STMT* stmt : stmt_list) {
+        const std::lock_guard<std::recursive_mutex> stmt_lock(stmt->lock);
+        if (const SQLHSTMT wrapped_stmt = dbc->base_handles.Detach(stmt->wrapped_stmt)) {
+            wrapped_stmts.push_back(wrapped_stmt);
+        }
+        InvalidateImplicitDescriptors(stmt);
+    }
+    // and underlying descriptors
+    const std::vector<SQLHDESC> wrapped_descs = TakeWrappedDescs(dbc);
+    const SQLHDBC wrapped_dbc = dbc->wrapped_dbc;
+    dbc->wrapped_dbc = SQL_NULL_HDBC;
+
+    dbc->base_handles.RunOrDefer([lib_loader, wrapped_stmts, wrapped_descs, wrapped_dbc, free_base_dbc] {
+        try {
+            for (const SQLHSTMT wrapped_stmt : wrapped_stmts) {
+                RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                    SQL_HANDLE_STMT, wrapped_stmt
+                );
+            }
+            for (const SQLHDESC wrapped_desc : wrapped_descs) {
+                RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                    SQL_HANDLE_DESC, wrapped_desc
+                );
+            }
+            if (wrapped_dbc) {
+                const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(lib_loader,
+                    RdsFuncNames::Disconnect, wrapped_dbc
+                );
+                if (free_base_dbc && SQL_SUCCEEDED(res.fn_result)) {
+                    RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                        SQL_HANDLE_DBC, wrapped_dbc
+                    );
+                }
+            }
+        } catch (const std::exception& ex) {
+            LOG(ERROR) << "Exception while releasing the underlying handles of a connection: " << ex.what();
+        }
+    });
+    return wrapped_dbc;
 }
 
 namespace {

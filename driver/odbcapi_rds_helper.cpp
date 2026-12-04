@@ -288,13 +288,14 @@ SQLRETURN RDS_AllocStmt(
     stmt = new STMT();
     stmt->dbc = dbc;
     // Create underlying driver's statement handle
+    SQLHSTMT wrapped_stmt = SQL_NULL_HSTMT;
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLAllocHandle>(env->driver_lib_loader, RdsFuncNames::AllocHandle,
-        SQL_HANDLE_STMT, dbc->wrapped_dbc, &stmt->wrapped_stmt
+        SQL_HANDLE_STMT, dbc->wrapped_dbc, &wrapped_stmt
     );
     RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-    if (!SQL_SUCCEEDED(res.fn_result)) {
-        // Keep NULL so later calls fail with SQL_INVALID_HANDLE.
-        stmt->wrapped_stmt = SQL_NULL_HSTMT;
+    // On failure, keep NULL so later calls fail with SQL_INVALID_HANDLE (SQLCancel has nothing to cancel).
+    if (SQL_SUCCEEDED(res.fn_result)) {
+        OdbcHelper::SetWrappedStmt(stmt, wrapped_stmt);
     }
     *StatementHandlePointer = stmt;
 
@@ -652,7 +653,7 @@ SQLRETURN RDS_FreeStmt(
                         SQL_HANDLE_STMT, stmt->wrapped_stmt
                     );
                     RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-                    stmt->wrapped_stmt = nullptr;
+                    OdbcHelper::SetWrappedStmt(stmt, SQL_NULL_HSTMT);
                 }
 
                 delete stmt->app_row_desc;
@@ -670,6 +671,64 @@ SQLRETURN RDS_FreeStmt(
                 return SQL_SUCCESS;
             }
     }
+}
+
+SQLRETURN RDS_SQLCancel(
+    SQLHSTMT       StatementHandle)
+{
+    if (!HasEnvAccess<STMT>(StatementHandle)) {
+        return SQL_INVALID_HANDLE;
+    }
+    STMT* stmt = static_cast<STMT*>(StatementHandle);
+    DBC* dbc = stmt->dbc;
+    const ENV* env = dbc->env;
+
+    // While the wrapper runs the call, the cancel stops it before the base driver's execute (DefaultPlugin::Execute),
+    // or lets it run past a state change a plugin can't undo (see CancelState::Target).
+    const CancelState::Target target = stmt->cancel.Request();
+    if (target == CancelState::Target::WRAPPER || target == CancelState::Target::UNCANCELABLE) {
+        return SQL_SUCCESS;
+    }
+
+    // With no SQLExecDirect or SQLExecute running, the statement's lock, as before: another thread's call on it
+    // (SQLFetch, a catalog function) finishes first, as not every base driver's SQLCancel is safe during one. Inside
+    // the base driver's execute, none: the running call holds it until it returns.
+    std::unique_lock<std::recursive_mutex> idle_lock(stmt->lock, std::defer_lock);
+    if (target == CancelState::Target::NO_CALL) {
+        idle_lock.lock();
+    }
+    // The base call can block (psqlODBC's PQcancel connects to the server): the base handle stays pinned until it
+    // returns, and teardowns that come meanwhile run then. During an execute none of them waits for it; with no call
+    // running, failover and a read/write splitting switch wait for the statement's lock, as before.
+    RdsLibResult res;
+    {
+        const BaseHandleGuard::PinnedStatement pinned(dbc->base_handles, stmt->wrapped_stmt);
+        if (!pinned.Handle()) {
+            // Failover or a read/write splitting switch detached it: nothing to cancel, and the handle is valid
+            return SQL_SUCCESS;
+        }
+        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
+            pinned.Handle()
+        );
+    }
+    if (!res.fn_load_success) {
+        // A running call's diagnostics are its own
+        if (idle_lock.owns_lock()) {
+            RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        }
+        return SQL_ERROR;
+    }
+    return res.fn_result;
+}
+
+SQLRETURN RDS_StatementCanceled(
+    SQLHSTMT       StatementHandle)
+{
+    STMT* stmt = static_cast<STMT*>(StatementHandle);
+    LOG(INFO) << "Statement canceled before it ran";
+    ClearError(stmt);
+    stmt->err = std::make_unique<ErrInfo>("Operation canceled: SQLCancel was called before the statement ran", ERR_OPERATION_CANCELED);
+    return SQL_ERROR;
 }
 
 SQLRETURN RDS_GetConnectAttr(
@@ -1433,11 +1492,17 @@ SQLRETURN RDS_SQLExecDirect(
     }
     STMT* stmt = static_cast<STMT*>(StatementHandle);
     DBC* dbc = stmt->dbc;
+    // Cancelable from here, also while waiting for dbc->lock
+    CancelState::Scope cancel_scope(stmt->cancel);
 
     // Lock DBC to prevent connection swap race condition
     const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc->lock);
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
+    // The running call from here; a cancel that came while it waited stops it now, before any plugin runs
+    if (cancel_scope.Enter()) {
+        return RDS_StatementCanceled(stmt);
+    }
 
     // ODBC: HY009 for a null text; HY090 for an invalid length. An empty text would run the statement prepared on
     // the handle.
