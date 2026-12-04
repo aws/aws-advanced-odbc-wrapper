@@ -739,18 +739,48 @@ SQLRETURN RDS_GetConnectAttr(
     else if (dbc->attr_map.contains(Attribute)) {
         ret = SQL_SUCCESS;
         const std::pair<SQLPOINTER, SQLINTEGER> value_pair = dbc->attr_map.at(Attribute);
-        // An integer's length is 0, its size or an SQL_IS_* value
-        if (value_pair.second == SQL_IS_POINTER) {
+        // An integer's length is 0, its size or an SQL_IS_* value. The ODBC string attributes are strings whatever their
+        // length, which counts bytes: 2 or 4 is a short string.
+        const bool string_attr = OdbcHelper::IsStringConnectAttr(Attribute);
+        if (!string_attr && value_pair.second == SQL_IS_POINTER) {
             *(static_cast<SQLPOINTER*>(ValuePtr)) = value_pair.first;
-        } else if (value_pair.second == sizeof(SQLSMALLINT) || value_pair.second == SQL_IS_SMALLINT
-            || value_pair.second == SQL_IS_USMALLINT) {
+        } else if (!string_attr && (value_pair.second == sizeof(SQLSMALLINT) || value_pair.second == SQL_IS_SMALLINT
+            || value_pair.second == SQL_IS_USMALLINT)) {
             *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLSMALLINT>(reinterpret_cast<intptr_t>(value_pair.first));
-        } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0
-            || value_pair.second == SQL_IS_UINTEGER || value_pair.second == SQL_IS_INTEGER) {
+        } else if (!string_attr && (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0
+            || value_pair.second == SQL_IS_UINTEGER || value_pair.second == SQL_IS_INTEGER)) {
             *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
         } else {
-            snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", static_cast<const char*>(value_pair.first));
-            if (value_pair.second >= BufferLength) {
+            // The stored copy and its length in bytes, written in the app's characters. BufferLength and
+            // *StringLengthPtr count bytes too.
+#ifdef UNICODE
+            const bool user_4_byte = env->use_4_bytes_user_app.load();
+            const auto char_bytes = static_cast<SQLINTEGER>((user_4_byte ? 2 : 1) * sizeof(SQLTCHAR));
+#else
+            const auto char_bytes = static_cast<SQLINTEGER>(sizeof(SQLTCHAR));
+#endif
+            // The room in whole characters of the app, the terminator's included
+            const size_t buffer_chars = ValuePtr && BufferLength > 0 ? static_cast<size_t>(BufferLength / char_bytes) : 0;
+            const SQLINTEGER value_chars = value_pair.second < 0 ? SQL_NTS : value_pair.second / char_bytes;
+#ifdef UNICODE
+            const std::string value = ConvertUserAppToUTF8(user_4_byte, static_cast<SQLTCHAR*>(value_pair.first), value_chars);
+            const size_t full_chars = CopyUTF8ToAppChars(value, ValuePtr, buffer_chars, user_4_byte);
+#else
+            const std::string value = AnsiAppText(static_cast<const SQLTCHAR*>(value_pair.first), value_chars);
+            const size_t full_chars = value.size();
+            if (buffer_chars > 0) {
+                const size_t copied = std::min(full_chars, buffer_chars - 1);
+                std::copy_n(value.begin(), copied, static_cast<char*>(ValuePtr));
+                static_cast<char*>(ValuePtr)[copied] = '\0';
+            }
+#endif
+            if (StringLengthPtr) {
+                *StringLengthPtr = static_cast<SQLINTEGER>(full_chars) * char_bytes;
+            }
+            if (ValuePtr && full_chars >= buffer_chars) {
+                const std::string message = "SQLGetConnectAttr - The value was truncated: the buffer needs "
+                    + std::to_string((full_chars + 1) * static_cast<size_t>(char_bytes)) + " bytes";
+                dbc->err = std::make_unique<ErrInfo>(message.c_str(), WARN_STRING_DATA_RIGHT_TRUNCATED);
                 ret = SQL_SUCCESS_WITH_INFO;
             }
         }
