@@ -406,4 +406,10 @@ class OdbcHelper;
 std::shared_ptr<OdbcHelper> RDS_GetOdbcHelper(const DBC* dbc, const ENV* env);
 #endif
 
+#if UNICODE && !defined(_WIN32)
+// The bound SQL_C_WCHAR parameters when the app's and the base driver's SQLWCHARs differ: copied into the base
+// driver's width before a statement runs (SQLExecute, SQLExecDirect).
+void RDS_ConvertBoundParamBuffersBeforeExecute(STMT* stmt);
+#endif
+
 #endif // ODBCAPI_RDS_HELPER_H_

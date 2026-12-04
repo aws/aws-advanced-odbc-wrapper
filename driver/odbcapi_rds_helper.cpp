@@ -1425,6 +1425,10 @@ SQLRETURN RDS_SQLExecDirect(
     }
 
     if (dbc->plugin_head) {
+#if UNICODE && !defined(_WIN32)
+        // The bound character parameters, as for SQLExecute.
+        RDS_ConvertBoundParamBuffersBeforeExecute(stmt);
+#endif
         return dbc->plugin_head->Execute(StatementHandle, stmt_text, text_length);
     }
 
