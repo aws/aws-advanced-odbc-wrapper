@@ -481,10 +481,25 @@ SQLRETURN RDS_FreeDesc(
     DBC* dbc = desc->dbc;
     const ENV* env = dbc->env;
 
-    // Remove descriptor from connection
+    // Remove descriptor from connection, and put the statements using it back on their implicit descriptors (ODBC)
     {
         const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
         dbc->desc_list.remove(desc);
+        for (STMT* stmt : dbc->stmt_list) {
+            const std::lock_guard<std::recursive_mutex> stmt_lock_guard(stmt->lock);
+            for (const auto& [attribute, explicit_desc] : {
+                     std::pair{SQL_ATTR_APP_ROW_DESC, &stmt->explicit_row_desc},
+                     std::pair{SQL_ATTR_APP_PARAM_DESC, &stmt->explicit_param_desc},
+                 }) {
+                if (*explicit_desc != desc) {
+                    continue;
+                }
+                *explicit_desc = nullptr;
+                if (stmt->wrapped_stmt) {
+                    OdbcHelper::SetWrappedAppDesc(env->driver_lib_loader, stmt, attribute, nullptr);
+                }
+            }
+        }
     }
 
     // Clean underlying Descriptors
@@ -2351,7 +2366,12 @@ SQLRETURN RDS_SQLGetStmtAttr(
 
     RdsLibResult res;
     switch (Attribute) {
+        // An explicit ARD or APD is answered here: the base driver knows only its base descriptor.
         case SQL_ATTR_APP_ROW_DESC:
+            if (stmt->explicit_row_desc) {
+                *(static_cast<SQLPOINTER*>(ValuePtr)) = stmt->explicit_row_desc;
+                return SQL_SUCCESS;
+            }
             res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetStmtAttr>(env->driver_lib_loader, RdsFuncNames::GetStmtAttr,
                 stmt->wrapped_stmt, Attribute, static_cast<SQLPOINTER>(&stmt->app_row_desc->wrapped_desc), BufferLength,
                 StringLengthPtr
@@ -2359,6 +2379,10 @@ SQLRETURN RDS_SQLGetStmtAttr(
             *(static_cast<SQLPOINTER*>(ValuePtr)) = stmt->app_row_desc;
             return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
         case SQL_ATTR_APP_PARAM_DESC:
+            if (stmt->explicit_param_desc) {
+                *(static_cast<SQLPOINTER*>(ValuePtr)) = stmt->explicit_param_desc;
+                return SQL_SUCCESS;
+            }
             res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetStmtAttr>(env->driver_lib_loader, RdsFuncNames::GetStmtAttr,
                 stmt->wrapped_stmt, Attribute, static_cast<SQLPOINTER>(&stmt->app_param_desc->wrapped_desc), BufferLength,
                 StringLengthPtr
@@ -2710,6 +2734,44 @@ SQLRETURN RDS_SQLSetDescField(
     return RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, res);
 }
 
+namespace {
+    // SQLSetStmtAttr(SQL_ATTR_APP_ROW_DESC / SQL_ATTR_APP_PARAM_DESC). The app's handle is a wrapper DESC: the base
+    // driver gets its own. NULL or the statement's own implicit descriptor puts the implicit one back.
+    SQLRETURN SetAppDesc(STMT* stmt, SQLINTEGER attribute, DESC* desc)
+    {
+        const DESC* implicit_desc = attribute == SQL_ATTR_APP_ROW_DESC ? stmt->app_row_desc : stmt->app_param_desc;
+        if (desc == implicit_desc) {
+            desc = nullptr;
+        }
+        if (desc && desc->stmt) {
+            stmt->err = std::make_unique<ErrInfo>("SQLSetStmtAttr - Invalid use of an automatically allocated descriptor handle",
+                ERR_INVALID_USE_OF_AN_AUTOMATICALLY_ALLOCATED_DESCRIPTOR_HANDLE);
+            return SQL_ERROR;
+        }
+        if (desc && desc->dbc != stmt->dbc) {
+            stmt->err = std::make_unique<ErrInfo>("SQLSetStmtAttr - The descriptor isn't on the statement's connection",
+                ERR_INVALID_ATTRIBUTE_VALUE);
+            return SQL_ERROR;
+        }
+        DESC*& explicit_desc = attribute == SQL_ATTR_APP_ROW_DESC ? stmt->explicit_row_desc : stmt->explicit_param_desc;
+        if (!stmt->wrapped_stmt) {
+            explicit_desc = desc;
+            return SQL_SUCCESS;
+        }
+        const RdsLibResult res = OdbcHelper::SetWrappedAppDesc(stmt->dbc->env->driver_lib_loader, stmt, attribute, desc);
+        if (desc && !desc->wrapped_desc) {
+            stmt->err = std::make_unique<ErrInfo>("SQLSetStmtAttr - Unable to allocate the descriptor's underlying handle",
+                ERR_UNDERLYING_HANDLE_NULL);
+            return SQL_ERROR;
+        }
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (SQL_SUCCEEDED(ret)) {
+            explicit_desc = desc;
+        }
+        return ret;
+    }
+}  // namespace
+
 SQLRETURN RDS_SQLSetStmtAttr(
     SQLHSTMT       StatementHandle,
     SQLINTEGER     Attribute,
@@ -2734,6 +2796,9 @@ SQLRETURN RDS_SQLSetStmtAttr(
         case SQL_ATTR_ROW_NUMBER:
             stmt->err = std::make_unique<ErrInfo>("Attribute is read-only for Statement Handles", ERR_INVALID_ATTRIBUTE_VALUE);
             return SQL_ERROR;
+        case SQL_ATTR_APP_ROW_DESC:
+        case SQL_ATTR_APP_PARAM_DESC:
+            return SetAppDesc(stmt, Attribute, static_cast<DESC*>(ValuePtr));
         default:
             break;
     }

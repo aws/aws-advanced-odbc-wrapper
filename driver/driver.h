@@ -176,6 +176,9 @@ struct STMT {
     DESC* app_param_desc = SQL_NULL_HANDLE;
     DESC* imp_row_desc = SQL_NULL_HANDLE;
     DESC* imp_param_desc = SQL_NULL_HANDLE;
+    // The ARD and APD set with SQLSetStmtAttr; nullptr while the implicit ones are used.
+    DESC* explicit_row_desc = nullptr;
+    DESC* explicit_param_desc = nullptr;
 
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
