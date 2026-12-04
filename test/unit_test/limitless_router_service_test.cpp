@@ -110,6 +110,24 @@ TEST_F(LimitlessRouterServiceTest, LimitlessRouterMonitorReferenceCountingTest) 
     EXPECT_EQ(LimitlessRouterService::limitless_router_monitors_.end(), itr);
 }
 
+// A reused connection handle connects again through the same service: the service still holds one count.
+TEST_F(LimitlessRouterServiceTest, StartMonitoringAgainKeepsOneCount) {
+    const std::map<std::string, std::string> attr = {
+        {KEY_SERVER, "server_1"},
+        {KEY_CLUSTER_ID, "reused_cluster"}
+    };
+    std::shared_ptr<DialectLimitless> dialect = std::make_shared<DialectAuroraPostgresLimitless>();
+
+    dbc_->conn_attr = attr;
+    TestLimitlessRouterService* router_service = new TestLimitlessRouterService(dialect, attr, odbc_helper_);
+    router_service->StartMonitoring(dbc_, dialect);
+    router_service->StartMonitoring(dbc_, dialect);
+    EXPECT_EQ(1, LimitlessRouterService::limitless_router_monitors_.at("reused_cluster").first);
+
+    delete router_service;
+    EXPECT_FALSE(LimitlessRouterService::limitless_router_monitors_.contains("reused_cluster"));
+}
+
 TEST_F(LimitlessRouterServiceTest, LimitlessRouterMonitorKeyedByClusterId) {
     std::shared_ptr<DialectLimitless> dialect = std::make_shared<DialectAuroraPostgresLimitless>();
 
