@@ -662,9 +662,14 @@ SQLRETURN RDS_GetConnectAttr(
     else if (dbc->attr_map.contains(Attribute)) {
         ret = SQL_SUCCESS;
         const std::pair<SQLPOINTER, SQLINTEGER> value_pair = dbc->attr_map.at(Attribute);
-        if (value_pair.second == sizeof(SQLSMALLINT)) {
+        // An integer's length is 0, its size or an SQL_IS_* value
+        if (value_pair.second == SQL_IS_POINTER) {
+            *(static_cast<SQLPOINTER*>(ValuePtr)) = value_pair.first;
+        } else if (value_pair.second == sizeof(SQLSMALLINT) || value_pair.second == SQL_IS_SMALLINT
+            || value_pair.second == SQL_IS_USMALLINT) {
             *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLSMALLINT>(reinterpret_cast<intptr_t>(value_pair.first));
-        } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
+        } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0
+            || value_pair.second == SQL_IS_UINTEGER || value_pair.second == SQL_IS_INTEGER) {
             *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
         } else {
             snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", static_cast<const char*>(value_pair.first));
