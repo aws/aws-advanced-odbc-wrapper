@@ -50,7 +50,6 @@ bool AttributeValidator::ShouldKeyBeUnsignedInt(const std::string& key) {
         KEY_INITIAL_CONNECTION_RETRY_TIMEOUT_MS,
         KEY_CUSTOM_ENDPOINT_INTERVAL_MS,
         KEY_CUSTOM_ENDPOINT_MAX_INTERVAL_MS,
-        KEY_CUSTOM_ENDPOINT_BACKOFF_RATE,
         KEY_WAIT_FOR_CUSTOM_ENDPOINT_INFO_TIMEOUT_MS,
         KEY_BG_CONNECT_TIMEOUT_MS,
         KEY_BG_BASELINE_REFRESH_MS,
@@ -61,9 +60,21 @@ bool AttributeValidator::ShouldKeyBeUnsignedInt(const std::string& key) {
     return INTEGER_KEYS.contains(key);
 }
 
+bool AttributeValidator::ShouldKeyBePositiveInt(const std::string& key) {
+    static const std::unordered_set<std::string> POSITIVE_KEYS = {
+        KEY_CUSTOM_ENDPOINT_BACKOFF_RATE
+    };
+    return POSITIVE_KEYS.contains(key);
+}
+
 bool AttributeValidator::IsValueUnsignedInt(const std::string& value) {
     const std::optional<int> int_val = NumberUtils::ParseInt(value);
     return int_val.has_value() && int_val.value() >= 0;
+}
+
+bool AttributeValidator::IsValuePositiveInt(const std::string& value) {
+    const std::optional<int> pos_val = NumberUtils::ParseInt(value);
+    return pos_val.has_value() && pos_val.value() > 0;
 }
 
 std::unordered_set<std::string> AttributeValidator::ValidateMap(const std::map<std::string, std::string>& conn_attr) {
@@ -73,6 +84,8 @@ std::unordered_set<std::string> AttributeValidator::ValidateMap(const std::map<s
         const std::string value = e.second;
 
         if (ShouldKeyBeUnsignedInt(key) && !IsValueUnsignedInt(value)) {
+            invalid_keys.insert(key);
+        } else if (ShouldKeyBePositiveInt(key) && !IsValuePositiveInt(value)) {
             invalid_keys.insert(key);
         }
     }
