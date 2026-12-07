@@ -52,7 +52,6 @@ TEST_F(AttributeValidatorTest, ShouldKeyBeUnsignedInt) {
     EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_INITIAL_CONNECTION_RETRY_TIMEOUT_MS));
     EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_CUSTOM_ENDPOINT_INTERVAL_MS));
     EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_CUSTOM_ENDPOINT_MAX_INTERVAL_MS));
-    EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_CUSTOM_ENDPOINT_BACKOFF_RATE));
     EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_WAIT_FOR_CUSTOM_ENDPOINT_INFO_TIMEOUT_MS));
     EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_BG_CONNECT_TIMEOUT_MS));
     EXPECT_TRUE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_BG_BASELINE_REFRESH_MS));
@@ -65,6 +64,26 @@ TEST_F(AttributeValidatorTest, ShouldKeyBeUnsignedInt) {
     EXPECT_FALSE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_DRIVER));
     EXPECT_FALSE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_AUTH_TYPE));
     EXPECT_FALSE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_REGION));
+    EXPECT_FALSE(AttributeValidator::ShouldKeyBeUnsignedInt(KEY_CUSTOM_ENDPOINT_BACKOFF_RATE));
+}
+
+TEST_F(AttributeValidatorTest, ShouldKeyBePositiveInt) {
+    EXPECT_TRUE(AttributeValidator::ShouldKeyBePositiveInt(KEY_CUSTOM_ENDPOINT_BACKOFF_RATE));
+
+    EXPECT_FALSE(AttributeValidator::ShouldKeyBePositiveInt(KEY_DATABASE));
+    EXPECT_FALSE(AttributeValidator::ShouldKeyBePositiveInt(KEY_SRW_CONN_INTERVAL_MS));
+    EXPECT_FALSE(AttributeValidator::ShouldKeyBePositiveInt(KEY_LISTEN_PORT));
+}
+
+TEST_F(AttributeValidatorTest, IsValuePositive) {
+    EXPECT_TRUE(AttributeValidator::IsValuePositiveInt("1"));
+    EXPECT_TRUE(AttributeValidator::IsValuePositiveInt("9999999"));
+
+    EXPECT_FALSE(AttributeValidator::IsValuePositiveInt("0"));
+    EXPECT_FALSE(AttributeValidator::IsValuePositiveInt("-1"));
+    EXPECT_FALSE(AttributeValidator::IsValuePositiveInt("-9999999"));
+    EXPECT_FALSE(AttributeValidator::IsValuePositiveInt("0.1"));
+    EXPECT_FALSE(AttributeValidator::IsValuePositiveInt("0.99"));
 }
 
 TEST_F(AttributeValidatorTest, IsValueInt) {
@@ -109,4 +128,20 @@ TEST_F(AttributeValidatorTest, ValidateMap) {
     for (std::string expected : expected_invalid_params) {
         EXPECT_TRUE(invalid_params_set.contains(expected));
     }
+}
+
+TEST_F(AttributeValidatorTest, ValidateMapBackoffRate) {
+    // Failure test cases
+    EXPECT_TRUE(AttributeValidator::ValidateMap({{KEY_CUSTOM_ENDPOINT_BACKOFF_RATE, "0"}})
+        .contains(KEY_CUSTOM_ENDPOINT_BACKOFF_RATE));
+    EXPECT_TRUE(AttributeValidator::ValidateMap({{KEY_CUSTOM_ENDPOINT_BACKOFF_RATE, "-1"}})
+        .contains(KEY_CUSTOM_ENDPOINT_BACKOFF_RATE));
+    EXPECT_TRUE(AttributeValidator::ValidateMap({{KEY_CUSTOM_ENDPOINT_BACKOFF_RATE, "abc"}})
+        .contains(KEY_CUSTOM_ENDPOINT_BACKOFF_RATE));
+
+    // Working test cases
+    EXPECT_TRUE(AttributeValidator::ValidateMap({{KEY_CUSTOM_ENDPOINT_BACKOFF_RATE, "1"}}).empty());
+    EXPECT_TRUE(AttributeValidator::ValidateMap({{KEY_CUSTOM_ENDPOINT_BACKOFF_RATE, "999"}}).empty());
+    // 0 case still works for other properties
+    EXPECT_TRUE(AttributeValidator::ValidateMap({{KEY_IAM_PORT, "0"}}).empty());
 }
