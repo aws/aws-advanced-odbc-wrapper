@@ -148,7 +148,7 @@ jobs:
         if: ${{steps.cache-psqlodbc.outputs.cache-hit != 'true'}}
         run: |
           brew update && brew upgrade && brew cleanup
-          brew install gcc autoconf automake unixodbc libtool postgresql@${PG_MAJOR_VERSION} icu4c
+          brew install gcc autoconf automake unixodbc libtool postgresql@${PG_MAJOR_VERSION}
       - name: Build psqlodbc
         if: ${{steps.cache-psqlodbc.outputs.cache-hit != 'true'}}
         working-directory: psqlodbc
@@ -479,7 +479,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           brew update && brew upgrade && brew cleanup
-          brew install cmake unixodbc postgresql@${PG_MAJOR_VERSION} curl openssl@3 zlib icu4c
+          brew install cmake unixodbc postgresql@${PG_MAJOR_VERSION} curl openssl@3 zlib
       - name: Resolve AWS SDK version
         id: aws-sdk-version
         shell: bash
@@ -652,7 +652,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt update
-          sudo apt-get install cmake libcurl4-openssl-dev libssl-dev odbcinst unixodbc-dev uuid-dev zlib1g-dev libicu-dev
+          sudo apt-get install cmake libcurl4-openssl-dev libssl-dev odbcinst unixodbc-dev uuid-dev zlib1g-dev
       - name: Resolve AWS SDK version
         id: aws-sdk-version
         shell: bash
@@ -980,7 +980,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           brew update && brew upgrade && brew cleanup
-          brew install cmake unixodbc postgresql@${PG_MAJOR_VERSION} curl openssl@3 zlib icu4c
+          brew install cmake unixodbc postgresql@${PG_MAJOR_VERSION} curl openssl@3 zlib
       - name: Resolve AWS SDK version
         id: aws-sdk-version
         shell: bash
@@ -1164,7 +1164,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt update
-          sudo apt-get install cmake libcurl4-openssl-dev libssl-dev odbcinst unixodbc-dev uuid-dev zlib1g-dev libicu-dev
+          sudo apt-get install cmake libcurl4-openssl-dev libssl-dev odbcinst unixodbc-dev uuid-dev zlib1g-dev
       - name: Resolve AWS SDK version
         id: aws-sdk-version
         shell: bash

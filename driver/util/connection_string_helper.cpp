@@ -17,8 +17,6 @@
 #include "connection_string_keys.h"
 #include "map_utils.h"
 #include "odbc_dsn_helper.h"
-#include "unicode/ucasemap.h"
-#include "unicode/utypes.h"
 
 void ConnectionStringHelper::ParseConnectionString(std::string conn_str, std::map<std::string, std::string> &conn_map)
 {

@@ -59,7 +59,7 @@ You can also build the installer via the following:
     ```
 2. Install build dependencies
     ```
-    brew install cmake curl openssl@3 unixodbc zlib icu4c
+    brew install cmake curl openssl@3 unixodbc zlib
     ```
 3. Build AWS SDK for C++
     ```
@@ -90,7 +90,7 @@ cpack
 1. Install build dependencies
     ```
     sudo apt update
-    sudo apt-get install cmake libcurl4-openssl-dev libssl-dev odbcinst unixodbc-dev uuid-dev zlib1g-dev libicu-dev
+    sudo apt-get install cmake libcurl4-openssl-dev libssl-dev odbcinst unixodbc-dev uuid-dev zlib1g-dev
     ```
 2. Build AWS SDK for C++
     ```
