@@ -25,7 +25,6 @@
 #include "../../util/logger_wrapper.h"
 #include "../../util/rds_utils.h"
 
-#include <algorithm>
 #include <chrono>
 #include <optional>
 
@@ -47,8 +46,7 @@ CustomEndpointMonitor::CustomEndpointMonitor(
       refresh_rate_ms_{ refresh_rate_ms },
       min_refresh_rate_ms_{ refresh_rate_ms },
       max_refresh_rate_ms_{ max_refresh_rate_ms },
-      // To prevent division by zero error in DecreaseDelay().
-      exponential_backoff_rate_{ std::max(1, exponential_backoff_rate) }
+      exponential_backoff_rate_{ exponential_backoff_rate }
 {
     AwsSdkHelper::Init();
     is_running_.store(true);
