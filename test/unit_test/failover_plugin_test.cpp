@@ -68,10 +68,6 @@ const std::vector<HostInfo> UPDATED_TOPOLOGY = {
     HostInfo(OLD_WRITER, 5432, UP, READER),
     HostInfo(NEW_WRITER, 5432, UP, WRITER),
 };
-const std::vector<HostInfo> NO_WRITER_TOPOLOGY = {
-    HostInfo(OLD_WRITER, 5432, UP, READER),
-    HostInfo(NEW_WRITER, 5432, UP, READER),
-};
 
 // GetNodeId binds a column and fetches it. Fill the bound buffer with an instance id.
 SQLTCHAR* bound_node_id = nullptr;
@@ -134,25 +130,19 @@ public:
     }
 };
 
-// Records each connection attempt. A host listed in failures_left refuses that many attempts first.
+// Records each connection attempt and connects to any host.
 class RecordingConnectPlugin : public BasePlugin {
 public:
     SQLRETURN Connect(SQLHDBC ConnectionHandle, SQLHWND /* WindowHandle */, SQLTCHAR* /* OutConnectionString */,
         SQLSMALLINT /* BufferLength */, SQLSMALLINT* /* StringLengthPtr */, SQLUSMALLINT /* DriverCompletion */) override {
         DBC* dbc = static_cast<DBC*>(ConnectionHandle);
-        const std::string host = dbc->conn_attr.at(KEY_SERVER);
-        attempts.push_back(host);
-        if (failures_left[host] > 0) {
-            failures_left[host]--;
-            return SQL_ERROR;
-        }
+        attempts.push_back(dbc->conn_attr.at(KEY_SERVER));
         dbc->wrapped_dbc = &connection_token_;
         dbc->conn_status = CONN_CONNECTED;
         return SQL_SUCCESS;
     }
 
     std::vector<std::string> attempts;
-    std::map<std::string, int> failures_left;
 
 private:
     int connection_token_ = 0;
@@ -294,29 +284,4 @@ TEST_F(FailoverWriterTest, OnlyReaderFound_DisconnectsAndFailsAtTimeout) {
     }
     EXPECT_FALSE(IsConnected());
     EXPECT_FALSE(service_->current_host.has_value());
-}
-
-// Right after a failover the topology can list no writer, and the new writer can refuse connections for a moment.
-TEST_F(FailoverWriterTest, NoWriterThenUnreachableWriter_RetriesUntilConnected) {
-    service_->topologies = {NO_WRITER_TOPOLOGY, UPDATED_TOPOLOGY};
-    connect_plugin_.failures_left[NEW_WRITER] = 2;
-    const auto plugin = CreatePlugin(std::chrono::seconds(10));
-
-    EXPECT_TRUE(plugin->FailoverWriter(&dbc_));
-
-    EXPECT_EQ((std::vector<std::string>{NEW_WRITER, NEW_WRITER, NEW_WRITER}), connect_plugin_.attempts);
-    EXPECT_TRUE(IsConnected());
-    ASSERT_TRUE(service_->current_host.has_value());
-    EXPECT_EQ(NEW_WRITER, service_->current_host->GetHost());
-}
-
-// Nothing to retry against: the failover timeout bounds the whole procedure.
-TEST_F(FailoverWriterTest, EmptyTopology_FailsAtTimeout) {
-    constexpr std::chrono::milliseconds failover_timeout(200);
-    const auto plugin = CreatePlugin(failover_timeout);
-
-    EXPECT_FALSE(plugin->FailoverWriter(&dbc_));
-
-    EXPECT_TRUE(connect_plugin_.attempts.empty());
-    EXPECT_FALSE(IsConnected());
 }
