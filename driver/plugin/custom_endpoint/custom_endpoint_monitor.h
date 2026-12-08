@@ -15,7 +15,11 @@
 #ifndef CUSTOM_ENDPOINT_MONITOR_H_
 #define CUSTOM_ENDPOINT_MONITOR_H_
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "../../util/plugin_service.h"
@@ -43,11 +47,15 @@ protected:
 private:
     void IncreaseDelay();
     void DecreaseDelay();
+    // Waits up to `duration` in short slices, returning early once the monitor is stopped.
+    void DelayMonitorThread(std::chrono::nanoseconds duration);
 
     static SlidingCacheMap<std::string, HostFilter> endpoint_cache_;
 
     std::shared_ptr<std::thread> monitoring_thread_;
     std::atomic<bool> is_running_;
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
     bool sdk_initialized_ = true;
 
     std::weak_ptr<PluginService> plugin_service_;
@@ -62,6 +70,7 @@ private:
     int exponential_backoff_rate_;
 
     const std::chrono::minutes UNAUTHORIZED_SLEEP_DIR = std::chrono::minutes(5);
+    const std::chrono::milliseconds STOP_WAIT_MS = std::chrono::milliseconds(50);
 };
 
 #endif // CUSTOM_ENDPOINT_MONITOR_H_

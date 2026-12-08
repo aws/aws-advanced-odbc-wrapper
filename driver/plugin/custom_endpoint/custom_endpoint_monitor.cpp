@@ -25,6 +25,7 @@
 #include "../../util/logger_wrapper.h"
 #include "../../util/rds_utils.h"
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
 
@@ -55,6 +56,12 @@ CustomEndpointMonitor::CustomEndpointMonitor(
 
 CustomEndpointMonitor::~CustomEndpointMonitor() {
     is_running_.store(false);
+
+    // Wake the monitor thread if it is waiting out its refresh interval
+    {
+        const std::lock_guard<std::mutex> lock(stop_mutex_);
+    }
+    stop_cv_.notify_all();
     if (monitoring_thread_ && monitoring_thread_->joinable()) {
         monitoring_thread_->join();
     }
@@ -96,7 +103,7 @@ void CustomEndpointMonitor::Run() {
                 if (custom_endpoints.size() != 1) {
                     LOG(WARNING)  << "Unexpected number of custom endpoints with endpoint identifier " << endpoint_identifier_
                         << " in region " << region_ << ". Expected 1 custom endpoint, but found " << custom_endpoints.size();
-                    std::this_thread::sleep_for(refresh_rate_ms_);
+                    DelayMonitorThread(refresh_rate_ms_);
                     continue;
                 }
                 const auto& endpoint_info = custom_endpoints.front();
@@ -140,12 +147,24 @@ void CustomEndpointMonitor::Run() {
             const auto elapsed_time = std::chrono::steady_clock::now() - start;
             const auto sleep_dir = (refresh_rate_ms_ - elapsed_time).count() > 0 ?
                 (refresh_rate_ms_ - elapsed_time).count() : 0;
-            std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_dir));
+            DelayMonitorThread(std::chrono::nanoseconds(sleep_dir));
         }
     } catch (const std::exception& ex) {
         LOG(ERROR) << "Custom Endpoint Monitor encountered error: " << ex.what();
     }
     is_running_.store(false);
+}
+
+void CustomEndpointMonitor::DelayMonitorThread(const std::chrono::nanoseconds duration) {
+    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + duration;
+    std::unique_lock<std::mutex> lock(stop_mutex_);
+    while (is_running_.load()) {
+        const std::chrono::steady_clock::time_point curr_time = std::chrono::steady_clock::now();
+        if (curr_time >= end) {
+            break;
+        }
+        stop_cv_.wait_for(lock, STOP_WAIT_MS);
+    }
 }
 
 bool CustomEndpointMonitor::HasInfo() {
