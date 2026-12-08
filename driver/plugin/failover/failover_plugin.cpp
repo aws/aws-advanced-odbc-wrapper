@@ -14,6 +14,10 @@
 
 #include "failover_plugin.h"
 
+#include <algorithm>
+#include <chrono>
+#include <thread>
+
 #include "../../odbcapi.h"
 #include "../../odbcapi_rds_helper.h"
 #include "../base_plugin.h"
@@ -278,44 +282,66 @@ bool FailoverPlugin::FailoverReader(DBC* dbc)
 
 bool FailoverPlugin::FailoverWriter(DBC *dbc)
 {
-    std::vector<HostInfo> hosts;
-    if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
-        service->ForceRefreshHosts(true, failover_timeout_ms_);
-        hosts = service->GetFilteredHosts();
+    const auto end = std::chrono::steady_clock::now() + failover_timeout_ms_;
+    const std::shared_ptr<PluginService> service = plugin_service_.lock();
+    if (!service) {
+        return false;
     }
 
-    // Try connecting to a writer
+    LOG(INFO) << "Starting writer failover procedure";
+    service->ForceRefreshHosts(true, failover_timeout_ms_);
+
+    // The topology can still name the old writer, for example while the monitor has not seen the failover yet.
+    // Keep reading the topology the monitor maintains and retry until a writer is verified or the timeout expires.
+    while (true) {
+        if (TryConnectToWriter(dbc, service)) {
+            return true;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= end) {
+            break;
+        }
+        std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(WRITER_RETRY_DELAY_MS, end - now));
+    }
+
+    odbc_helper_->Disconnect(dbc);
+    LOG(INFO) << "The writer failover process was not able to connect to a writer before timing out for: " << cluster_id_;
+    return false;
+}
+
+bool FailoverPlugin::TryConnectToWriter(DBC* dbc, const std::shared_ptr<PluginService>& service)
+{
+    std::vector<HostInfo> hosts = service->GetFilteredHosts();
     std::unordered_map<std::string, std::string> properties;
     RoundRobinHostSelector::SetRoundRobinWeight(hosts, properties);
     HostInfo host;
     try {
         host = host_selector_->GetHost(hosts, true, properties);
     } catch (const std::exception& e) {
-        LOG(INFO) << "No hosts in topology for: " << cluster_id_;
+        LOG(INFO) << "No writer in topology for: " << cluster_id_;
         return false;
     }
     const std::string host_string = host.GetHost();
     LOG(INFO) << "Writer failover connection to a new writer: " << host_string;
 
-    const bool is_connected = ConnectToHost(dbc, host_string, odbc_helper_);
-    if (!is_connected) {
-        LOG(INFO) << "Writer failover unable to connect to any instance for: " << cluster_id_;
+    if (!ConnectToHost(dbc, host_string, odbc_helper_)) {
+        LOG(INFO) << "Writer failover unable to connect to: " << host_string;
         return false;
     }
-    if (!GetNodeId(dbc, dialect_, odbc_helper_).empty()) {
-        if (const std::shared_ptr<PluginService> service = plugin_service_.lock(); service->GetHostListProvider()->GetConnectionRole(dbc) == WRITER) {
-            LOG(INFO) << "Writer failover connected to a new writer for: " << host_string;
-            if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
-                service->SetCurrentHostInfo(host);
-            }
-            return true;
-        }
-        LOG(ERROR) << "The new writer was identified to be " << host_string << ", but querying the instance for its role returned a reader";
+    if (GetNodeId(dbc, dialect_, odbc_helper_).empty()) {
+        LOG(INFO) << "Writer failover unable to query the instance for: " << host_string;
+        odbc_helper_->Disconnect(dbc);
         return false;
     }
-    LOG(INFO) << "Writer failover unable to connect to any instance for: " << cluster_id_;
-    odbc_helper_->Disconnect(dbc);
-    return false;
+    if (service->GetHostListProvider()->GetConnectionRole(dbc) != WRITER) {
+        // Not left connected: after a failed failover, statements must not run on a reader.
+        LOG(WARNING) << "The new writer was identified to be " << host_string << ", but querying the instance for its role returned a reader";
+        odbc_helper_->Disconnect(dbc);
+        return false;
+    }
+    LOG(INFO) << "Writer failover connected to a new writer for: " << host_string;
+    service->SetCurrentHostInfo(host);
+    return true;
 }
 
 bool FailoverPlugin::ConnectToHost(DBC* dbc, const std::string& host_string, const std::shared_ptr<OdbcHelper> &odbc_helper)

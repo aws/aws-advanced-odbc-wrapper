@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SQLGetInfo(SQL_DRIVER_VER)` now reports the real wrapper version instead of a hardcoded `1.0.0`
 - Discovery of the `odbcinst`/`iodbcinst` library on macOS and Linux, which ignored the configured `ODBC_ROOT`
 - The ANSI static library is now compiled with `SQL_NOUNICODEMAP`, matching the ANSI shared library
+- Writer failover reconnecting to the old writer, now a reader, and failing with `08S01` when it started just after the `IGNORE_TOPOLOGY_REQUEST_MS` window ended. The window now opens only after a failover, writer failover retries until `FAILOVER_TIMEOUT_MS`, and a failed writer failover no longer stays connected to a reader
 
 ## [1.3.1] - 2026-09-08
 
