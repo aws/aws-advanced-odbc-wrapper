@@ -83,9 +83,7 @@ std::unordered_set<std::string> AttributeValidator::ValidateMap(const std::map<s
         const std::string key = e.first;
         const std::string value = e.second;
 
-        if (ShouldKeyBeUnsignedInt(key) && !IsValueUnsignedInt(value)) {
-            invalid_keys.insert(key);
-        } else if (ShouldKeyBePositiveInt(key) && !IsValuePositiveInt(value)) {
+        if ((ShouldKeyBeUnsignedInt(key) && !IsValueUnsignedInt(value)) || (ShouldKeyBePositiveInt(key) && !IsValuePositiveInt(value))) {
             invalid_keys.insert(key);
         }
     }
