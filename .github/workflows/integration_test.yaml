@@ -63,6 +63,7 @@ permissions:
 jobs:
 # Build / Get Underlying Drivers
   build-win-psqlodbc:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: Windows - Build psqlODBC
     runs-on: windows-latest
     outputs:
@@ -102,6 +103,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   build-macos-psqlodbc:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: MacOS - Build psqlODBC
     runs-on:
       - codebuild-odbc-wrapper-macos-pg-${{ github.run_id }}-${{ github.run_attempt }}
@@ -193,6 +195,7 @@ jobs:
           make
 
   build-win-mysql:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: Windows - Build MySQL Connector ODBC
     runs-on: windows-latest
     steps:
@@ -216,6 +219,7 @@ jobs:
           Write-Host "mysql-connector_x64.msi checksum OK: $ACTUAL"
 
   build-macos-mysql:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: MacOS - Build MySQL Connector ODBC
     runs-on:
       - codebuild-odbc-wrapper-macos-mysql-${{ github.run_id }}-${{ github.run_attempt }}
@@ -264,6 +268,7 @@ jobs:
 
 # Integration - General
   windows-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: Windows - Integration Tests
     needs: [build-win-psqlodbc, build-win-mysql]
     runs-on: windows-latest
@@ -705,6 +710,7 @@ jobs:
           retention-days: 7
 
   macos-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: MacOS - Integration Tests
     needs: [build-macos-psqlodbc, build-macos-mysql]
     runs-on:
@@ -1084,15 +1090,15 @@ jobs:
           - rds_engine: aurora-postgresql
             database_dialect: AURORA_POSTGRESQL
             multi_az_cluster: false
-          - rds_engine: aurora-mysql
-            database_dialect: AURORA_MYSQL
-            multi_az_cluster: false
-          - rds_engine: multi-az-postgresql
-            database_dialect: MULTI_AZ_POSTGRESQL
-            multi_az_cluster: true
-          - rds_engine: multi-az-mysql
-            database_dialect: MULTI_AZ_MYSQL
-            multi_az_cluster: true
+          # TEMP: - rds_engine: aurora-mysql
+          # TEMP: database_dialect: AURORA_MYSQL
+          # TEMP: multi_az_cluster: false
+          # TEMP: - rds_engine: multi-az-postgresql
+          # TEMP: database_dialect: MULTI_AZ_POSTGRESQL
+          # TEMP: multi_az_cluster: true
+          # TEMP: - rds_engine: multi-az-mysql
+          # TEMP: database_dialect: MULTI_AZ_MYSQL
+          # TEMP: multi_az_cluster: true
     env:
       CUSTOM_ENDPOINT_ID: ODBC-Linux-${{ matrix.rds_engine }}-custom-${{ github.run_id }}${{ github.run_number }}${{ github.run_attempt }}
     steps:
@@ -1259,8 +1265,8 @@ jobs:
           cmake --build build_ansi
           echo "Ansi Test Built"
           ulimit -c unlimited
-          gdb -q -x ./.gdbinit --args ./build_ansi/integration-test --gtest_filter=-FailoverIntegrationTest.*:ReadWriteSplittingIntegrationTest.WriterFailoverReadOnly:ReadWriteSplittingIntegrationTest.FailoverToNewReaderReadOnly || ANSI_NON_FAILOVER_RC=$?
-          gdb -q -x ./.gdbinit --args ./build_ansi/integration-test --gtest_filter=FailoverIntegrationTest.*:ReadWriteSplittingIntegrationTest.WriterFailoverReadOnly:ReadWriteSplittingIntegrationTest.FailoverToNewReaderReadOnly || ANSI_FAILOVER_RC=$?
+          # TEMP: gdb -q -x ./.gdbinit --args ./build_ansi/integration-test --gtest_filter=-FailoverIntegrationTest.*:ReadWriteSplittingIntegrationTest.WriterFailoverReadOnly:ReadWriteSplittingIntegrationTest.FailoverToNewReaderReadOnly || ANSI_NON_FAILOVER_RC=$?
+          gdb -q -x ./.gdbinit --args ./build_ansi/integration-test --gtest_filter=FailoverIntegrationTest.WriterFailover_IgnoreTopologyRequestWindowExpired || ANSI_FAILOVER_RC=$?
           if [ "${ANSI_NON_FAILOVER_RC:-0}" -ne 0 ] || [ "${ANSI_FAILOVER_RC:-0}" -ne 0 ]; then exit 1; fi
         env:
           TEST_DSN: "inte-wrapper-dsn"
@@ -1300,8 +1306,8 @@ jobs:
           cmake --build build_unicode
           echo "Unicode Test Built"
           ulimit -c unlimited
-          gdb -q -x ./.gdbinit --args ./build_unicode/integration-test --gtest_filter=-FailoverIntegrationTest.*:ReadWriteSplittingIntegrationTest.WriterFailoverReadOnly:ReadWriteSplittingIntegrationTest.FailoverToNewReaderReadOnly || UNICODE_NON_FAILOVER_RC=$?
-          gdb -q -x ./.gdbinit --args ./build_unicode/integration-test --gtest_filter=FailoverIntegrationTest.*:ReadWriteSplittingIntegrationTest.WriterFailoverReadOnly:ReadWriteSplittingIntegrationTest.FailoverToNewReaderReadOnly || UNICODE_FAILOVER_RC=$?
+          # TEMP: gdb -q -x ./.gdbinit --args ./build_unicode/integration-test --gtest_filter=-FailoverIntegrationTest.*:ReadWriteSplittingIntegrationTest.WriterFailoverReadOnly:ReadWriteSplittingIntegrationTest.FailoverToNewReaderReadOnly || UNICODE_NON_FAILOVER_RC=$?
+          gdb -q -x ./.gdbinit --args ./build_unicode/integration-test --gtest_filter=FailoverIntegrationTest.WriterFailover_IgnoreTopologyRequestWindowExpired || UNICODE_FAILOVER_RC=$?
           if [ "${UNICODE_NON_FAILOVER_RC:-0}" -ne 0 ] || [ "${UNICODE_FAILOVER_RC:-0}" -ne 0 ]; then exit 1; fi
         env:
           TEST_DSN: "inte-wrapper-dsn"
@@ -1412,6 +1418,7 @@ jobs:
 
 # Limitless
   windows-limitless-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: Windows - Limitless Integration Tests
     needs: [build-win-psqlodbc]
     runs-on: windows-latest
@@ -1650,6 +1657,7 @@ jobs:
           retention-days: 7
 
   macos-limitless-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: MacOS - Limitless Integration Tests
     needs: [build-macos-psqlodbc]
     runs-on:
@@ -1825,6 +1833,7 @@ jobs:
           retention-days: 7
 
   linux-limitless-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     name: Linux Ubuntu - Limitless Integration Tests
     needs: [build-linux-psqlodbc]
     runs-on: ubuntu-24.04
@@ -1996,8 +2005,9 @@ jobs:
 
 # Blue Green
   windows-bg-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     # MySQL disabled until IAM is resolved
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    # if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')  # TEMP: repro run, Linux aurora-postgresql only
     name: Windows - Blue/Green Integration Tests
     needs: [build-win-psqlodbc]
     runs-on: windows-latest
@@ -2234,8 +2244,9 @@ jobs:
           retention-days: 7
 
   macos-bg-integration-tests:
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
     # MySQL disabled until IAM is resolved
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    # if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')  # TEMP: repro run, Linux aurora-postgresql only
     name: MacOS - Blue/Green Integration Tests
     needs: [ build-macos-psqlodbc ]
     runs-on:
@@ -2386,7 +2397,8 @@ jobs:
           retention-days: 7
 
   linux-bg-integration-tests:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: false  # TEMP: repro run, Linux aurora-postgresql only
+    # if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')  # TEMP: repro run, Linux aurora-postgresql only
     name: Linux Ubuntu - Blue/Green Integration Tests
     needs: [build-linux-psqlodbc]
     runs-on: ubuntu-24.04
