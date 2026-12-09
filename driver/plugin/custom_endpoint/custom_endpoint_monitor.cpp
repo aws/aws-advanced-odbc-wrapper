@@ -25,7 +25,6 @@
 #include "../../util/logger_wrapper.h"
 #include "../../util/rds_utils.h"
 
-#include <algorithm>
 #include <chrono>
 #include <optional>
 
@@ -55,13 +54,7 @@ CustomEndpointMonitor::CustomEndpointMonitor(
 }
 
 CustomEndpointMonitor::~CustomEndpointMonitor() {
-    is_running_.store(false);
-
-    // Wake the monitor thread if it is waiting out its refresh interval
-    {
-        const std::lock_guard<std::mutex> lock(stop_mutex_);
-    }
-    stop_cv_.notify_all();
+    Stop();
     if (monitoring_thread_ && monitoring_thread_->joinable()) {
         monitoring_thread_->join();
     }
@@ -153,6 +146,16 @@ void CustomEndpointMonitor::Run() {
         LOG(ERROR) << "Custom Endpoint Monitor encountered error: " << ex.what();
     }
     is_running_.store(false);
+}
+
+void CustomEndpointMonitor::Stop() {
+    is_running_.store(false);
+
+    // Wake the monitor thread if it is waiting out its refresh interval
+    {
+        const std::lock_guard<std::mutex> lock(stop_mutex_);
+    }
+    stop_cv_.notify_all();
 }
 
 void CustomEndpointMonitor::DelayMonitorThread(const std::chrono::nanoseconds duration) {

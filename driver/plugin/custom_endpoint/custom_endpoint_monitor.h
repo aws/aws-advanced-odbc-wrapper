@@ -42,13 +42,18 @@ public:
 
 protected:
     // For unit testing & mocks. Does not initialize the AWS SDK or start the monitoring thread.
-    CustomEndpointMonitor() : is_running_(false), sdk_initialized_(false) {}
+    // Tests can change the initial running status by passing in true or false.
+    explicit CustomEndpointMonitor(bool is_running) : is_running_(is_running), sdk_initialized_(false) {}
+
+    // Marks the monitor as stopped and wakes the thread waiting in DelayMonitorThread.
+    void Stop();
+
+    // Waits up to `duration` in short intervals, returning early once the monitor is stopped.
+    void DelayMonitorThread(std::chrono::nanoseconds duration);
 
 private:
     void IncreaseDelay();
     void DecreaseDelay();
-    // Waits up to `duration` in short slices, returning early once the monitor is stopped.
-    void DelayMonitorThread(std::chrono::nanoseconds duration);
 
     static SlidingCacheMap<std::string, HostFilter> endpoint_cache_;
 
