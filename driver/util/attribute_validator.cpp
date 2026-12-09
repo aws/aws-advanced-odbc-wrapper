@@ -48,7 +48,6 @@ bool AttributeValidator::ShouldKeyBeUnsignedInt(const std::string& key) {
         KEY_SRW_CONN_INTERVAL_MS,
         KEY_INITIAL_CONNECTION_RETRY_INTERVAL_MS,
         KEY_INITIAL_CONNECTION_RETRY_TIMEOUT_MS,
-        KEY_CUSTOM_ENDPOINT_INTERVAL_MS,
         KEY_CUSTOM_ENDPOINT_MAX_INTERVAL_MS,
         KEY_WAIT_FOR_CUSTOM_ENDPOINT_INFO_TIMEOUT_MS,
         KEY_BG_CONNECT_TIMEOUT_MS,
@@ -62,7 +61,8 @@ bool AttributeValidator::ShouldKeyBeUnsignedInt(const std::string& key) {
 
 bool AttributeValidator::ShouldKeyBePositiveInt(const std::string& key) {
     static const std::unordered_set<std::string> POSITIVE_KEYS = {
-        KEY_CUSTOM_ENDPOINT_BACKOFF_RATE
+        KEY_CUSTOM_ENDPOINT_BACKOFF_RATE,
+        KEY_CUSTOM_ENDPOINT_INTERVAL_MS
     };
     return POSITIVE_KEYS.contains(key);
 }
