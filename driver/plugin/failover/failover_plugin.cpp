@@ -311,7 +311,7 @@ bool FailoverPlugin::FailoverWriter(DBC *dbc)
 
 bool FailoverPlugin::TryConnectToWriter(DBC* dbc, const std::shared_ptr<PluginService>& service)
 {
-    std::vector<HostInfo> hosts = service->GetFilteredHosts();
+    const std::vector<HostInfo> hosts = service->GetFilteredHosts();
     std::unordered_map<std::string, std::string> properties;
     RoundRobinHostSelector::SetRoundRobinWeight(hosts, properties);
     HostInfo host;
