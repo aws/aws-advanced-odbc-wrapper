@@ -67,6 +67,7 @@ public:
 
 protected:
     void Run();
+    void MonitorLoop();
     std::vector<HostInfo> WaitForTopologyUpdate(std::chrono::milliseconds timeout_ms);
     void DelayMainThread(bool use_high_refresh_rate);
     std::vector<HostInfo> FetchTopologyUpdateCache(SQLHDBC hdbc);
@@ -162,6 +163,7 @@ public:
 
 private:
     void Run();
+    void MonitorLoop();
     void HandleReconnect();
     void HandleWriterConn();
     void HandleReaderConn();

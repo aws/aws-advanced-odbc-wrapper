@@ -73,6 +73,7 @@ public:
 
 protected:
     void Run();
+    void RunIteration();
     void Delay(std::chrono::milliseconds delay_ms);
     void CollectHostIp();
     void UpdateIpAddressFlags();
