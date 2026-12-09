@@ -67,6 +67,7 @@ public:
 
 protected:
     void Run();
+    void MonitorLoop();
     virtual std::vector<HostInfo> WaitForTopologyUpdate(std::chrono::milliseconds timeout_ms);
     // Opens the ignore-topology-request window, except on the first writer verification.
     void OnWriterVerified();
@@ -166,6 +167,7 @@ public:
 
 private:
     void Run();
+    void MonitorLoop();
     void HandleReconnect();
     void HandleWriterConn();
     void HandleReaderConn();

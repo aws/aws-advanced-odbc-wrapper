@@ -27,6 +27,7 @@
 #include <algorithm>
 
 #include "../../util/windows_headers.h"
+#include "../../util/thread_guard.h"
 
 #ifdef _WIN32
     #include <stdio.h>
@@ -139,61 +140,69 @@ bool BlueGreenMonitor::IsStop() {
 }
 
 void BlueGreenMonitor::Run() {
-    while (class_running_.load()) {
-        const std::lock_guard<std::mutex> lock_guard(hdbc_mutex_);
-        if (!class_running_.load()) {
-            // Exit early on monitor reset
-            break;
-        }
-
-        const BlueGreenPhase old_phase = this->current_phase_;
-        this->OpenConnection();
-        this->CollectStatus();
-        this->CollectTopology();
-        this->CollectHostIp();
-        this->UpdateIpAddressFlags();
-
-        BlueGreenPhase current_phase = this->current_phase_;
-        if (current_phase != BlueGreenPhase::UNKNOWN
-            && (old_phase.GetPhase() == BlueGreenPhase::UNKNOWN || old_phase.GetPhase() != current_phase.GetPhase())
-        ) {
-            LOG(INFO) << "Status changed to: " << current_phase.ToString();
-        }
-
-        if (this->on_status_change_function_) {
-            BlueGreenInterimStatus interim_status;
-            {
-                const std::lock_guard<std::mutex> init_ip_lock(initial_ip_host_map_mutex_);
-                const std::lock_guard<std::mutex> init_topology_lock(initial_topology_mutex_);
-                const std::lock_guard<std::mutex> host_name_lock(host_names_mutex_);
-                interim_status = BlueGreenInterimStatus(
-                    this->current_phase_,
-                    this->current_version_,
-                    this->current_port_,
-                    this->initial_topology_,
-                    this->current_topology_,
-                    this->initial_ip_host_map_,
-                    this->current_ip_host_map_,
-                    this->host_names_,
-                    this->all_start_topology_ip_changed_,
-                    this->all_start_topology_endpoints_removed_,
-                    this->all_topology_changed_
-                );
+    RunGuarded("Blue/Green Monitor", [this]() {
+        while (class_running_.load()) {
+            const std::lock_guard<std::mutex> lock_guard(hdbc_mutex_);
+            if (!class_running_.load()) {
+                // Exit early on monitor reset
+                break;
             }
-            this->on_status_change_function_(
-                this->current_role_,
-                interim_status
-            );
-        }
 
-        const BlueGreenIntervalRate rate = this->in_panic_mode_ ? BlueGreenIntervalRate::HIGH : this->interval_rate_.load();
-        const std::chrono::milliseconds delay_ms = check_interval_map_.contains(rate) ?
-            check_interval_map_.at(rate) : DEFAULT_INTERVAL_MS;
-        this->Delay(delay_ms);
-    }
+            // One failed iteration must not end monitoring; log it and retry after the delay.
+            RunGuarded("Blue/Green Monitor iteration", [this]() { this->RunIteration(); });
+            RunGuarded("Blue/Green Monitor delay", [this]() {
+                const BlueGreenIntervalRate rate = this->in_panic_mode_ ? BlueGreenIntervalRate::HIGH : this->interval_rate_.load();
+                const std::chrono::milliseconds delay_ms = check_interval_map_.contains(rate) ?
+                    check_interval_map_.at(rate) : DEFAULT_INTERVAL_MS;
+                this->Delay(delay_ms);
+            });
+        }
+    });
 
     thread_running_.store(false);
     finish_cv_.notify_one();
+}
+
+void BlueGreenMonitor::RunIteration() {
+    const BlueGreenPhase old_phase = this->current_phase_;
+    this->OpenConnection();
+    this->CollectStatus();
+    this->CollectTopology();
+    this->CollectHostIp();
+    this->UpdateIpAddressFlags();
+
+    BlueGreenPhase current_phase = this->current_phase_;
+    if (current_phase != BlueGreenPhase::UNKNOWN
+        && (old_phase.GetPhase() == BlueGreenPhase::UNKNOWN || old_phase.GetPhase() != current_phase.GetPhase())
+    ) {
+        LOG(INFO) << "Status changed to: " << current_phase.ToString();
+    }
+
+    if (this->on_status_change_function_) {
+        BlueGreenInterimStatus interim_status;
+        {
+            const std::lock_guard<std::mutex> init_ip_lock(initial_ip_host_map_mutex_);
+            const std::lock_guard<std::mutex> init_topology_lock(initial_topology_mutex_);
+            const std::lock_guard<std::mutex> host_name_lock(host_names_mutex_);
+            interim_status = BlueGreenInterimStatus(
+                this->current_phase_,
+                this->current_version_,
+                this->current_port_,
+                this->initial_topology_,
+                this->current_topology_,
+                this->initial_ip_host_map_,
+                this->current_ip_host_map_,
+                this->host_names_,
+                this->all_start_topology_ip_changed_,
+                this->all_start_topology_endpoints_removed_,
+                this->all_topology_changed_
+            );
+        }
+        this->on_status_change_function_(
+            this->current_role_,
+            interim_status
+        );
+    }
 }
 
 void BlueGreenMonitor::Delay(std::chrono::milliseconds delay_ms) {

@@ -24,6 +24,7 @@
 
 #include "../../util/map_utils.h"
 #include "../../util/rds_utils.h"
+#include "../../util/thread_guard.h"
 
 #include <algorithm>
 #include <format>
@@ -890,7 +891,9 @@ void BlueGreenStatusProvider::ResetContextWhenCompleted() {
                     reset_monitoring_thread_->join();
                     reset_monitoring_thread_ = nullptr;
                 }
-                reset_monitoring_thread_ = std::make_shared<std::thread>(&BlueGreenStatusProvider::ResetContext, this);
+                reset_monitoring_thread_ = std::make_shared<std::thread>([this]() {
+                    RunGuarded("Blue/Green reset monitoring thread", [this]() { this->ResetContext(); });
+                });
             }
         }
     }
