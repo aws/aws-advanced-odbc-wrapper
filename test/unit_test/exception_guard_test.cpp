@@ -22,27 +22,27 @@
 #include "../../driver/util/thread_guard.h"
 
 TEST(ExceptionGuardTest, ReturnsFunctionResultWhenNothingThrown) {
-    EXPECT_EQ(SQL_SUCCESS, ODBC_GUARD(void, nullptr, "Test", []() -> SQLRETURN { return SQL_SUCCESS; }));
+    EXPECT_EQ(SQL_SUCCESS, odbcapi_guard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { return SQL_SUCCESS; }));
 }
 
 TEST(ExceptionGuardTest, StdExceptionBecomesSqlError) {
-    EXPECT_EQ(SQL_ERROR, ODBC_GUARD(void, nullptr, "Test", []() -> SQLRETURN { throw std::runtime_error("boom"); }));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { throw std::runtime_error("boom"); }));
 }
 
 TEST(ExceptionGuardTest, NonStdExceptionBecomesSqlError) {
-    EXPECT_EQ(SQL_ERROR, ODBC_GUARD(void, nullptr, "Test", []() -> SQLRETURN { throw 42; }));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { throw 42; }));
 }
 
 TEST(ExceptionGuardTest, RecordsDiagnosticOnHandle) {
     STMT stmt;
-    const SQLRETURN rc = ODBC_GUARD(STMT, &stmt, "Test", []() -> SQLRETURN { throw std::runtime_error("boom"); });
+    const SQLRETURN rc = odbcapi_guard::GuardedCall<STMT>("Test", static_cast<SQLHANDLE>(&stmt), []() -> SQLRETURN { throw std::runtime_error("boom"); });
     EXPECT_EQ(SQL_ERROR, rc);
     EXPECT_NE(nullptr, stmt.err);
 }
 
 TEST(ExceptionGuardTest, NullHandleDoesNotCrash) {
     STMT* stmt = nullptr;
-    EXPECT_EQ(SQL_ERROR, ODBC_GUARD(STMT, stmt, "Test", []() -> SQLRETURN { throw std::runtime_error("boom"); }));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCall<STMT>("Test", static_cast<SQLHANDLE>(stmt), []() -> SQLRETURN { throw std::runtime_error("boom"); }));
 }
 
 TEST(ThreadGuardTest, ReportsSuccess) {
