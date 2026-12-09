@@ -72,9 +72,11 @@ SQLRETURN GuardedCall(const char* function, SQLHANDLE handle, Fn&& fn) noexcept 
 
 }  // namespace odbcapi_guard
 
-// Usage: return ODBC_GUARD(ENV, handle, "SQLFoo", [&]() -> SQLRETURN { ... });
+// Usage:
+//   return odbcapi_guard::GuardedCall<ENV>("SQLFoo", static_cast<SQLHANDLE>(handle), [&]() -> SQLRETURN { ... });
 // HandleT is ENV/DBC/STMT/DESC, or void when there is no handle to attach a diagnostic to.
-#define ODBC_GUARD(HandleT, handle, name, ...) \
-    odbcapi_guard::GuardedCall<HandleT>(name, static_cast<SQLHANDLE>(handle), __VA_ARGS__)
+// This is deliberately a function call and not a macro: the lambda bodies contain
+// preprocessor directives (#if UNICODE ...), which are undefined behavior inside macro
+// arguments and are rejected by MSVC.
 
 #endif  // ODBCAPI_GUARD_H_
