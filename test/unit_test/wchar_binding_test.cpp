@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Bound SQL_C_WCHAR columns and parameters when the app's and the base driver's SQLWCHARs differ (an iODBC app's is 4
-// bytes), over a fake base driver that reads and writes them in its own width.
+// Bound SQL_C_WCHAR columns and parameters, and the strings the base driver returns, when the app's and the base
+// driver's SQLWCHARs differ (an iODBC app's is 4 bytes), over a fake base driver that reads and writes them in its own
+// width.
 
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -55,6 +57,8 @@ namespace {
         std::string output;
         std::string column_value;
         bool data_asked = false;
+        std::string text;  // what its string functions return
+        int string_calls = 0;
     };
     FakeBase g_base;
 
@@ -175,6 +179,46 @@ namespace {
         return SQL_SUCCESS;
     }
 
+    // As psqlODBC: as much of the text as the buffer holds with a NUL, its whole length, and SQL_SUCCESS_WITH_INFO
+    // when it cut it. BufferLength and the length count its characters, or bytes of them with in_bytes.
+    template <typename Length>
+    SQLRETURN WriteBaseString(SQLPOINTER out, SQLLEN buffer_length, Length* length, bool in_bytes) {
+        ++g_base.string_calls;
+        const size_t unit = in_bytes ? BaseCharSize() : 1;
+        const size_t room = buffer_length > 0 ? static_cast<size_t>(buffer_length) / unit : 0;
+        const size_t chars = CopyUTF8ToAppChars(g_base.text, out, room, g_base.four_byte);
+        if (length != nullptr) {
+            *length = static_cast<Length>(chars * unit);
+        }
+        return out == nullptr || chars < room ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+    }
+
+    SQLRETURN FakeDescribeCol(SQLHSTMT /*stmt*/, SQLUSMALLINT /*column*/, SQLTCHAR* name, SQLSMALLINT buffer_length,
+                              SQLSMALLINT* length, SQLSMALLINT* /*type*/, SQLULEN* /*size*/, SQLSMALLINT* /*digits*/,
+                              SQLSMALLINT* /*nullable*/) {
+        return WriteBaseString(name, buffer_length, length, false);
+    }
+
+    SQLRETURN FakeGetCursorName(SQLHSTMT /*stmt*/, SQLTCHAR* name, SQLSMALLINT buffer_length, SQLSMALLINT* length) {
+        return WriteBaseString(name, buffer_length, length, false);
+    }
+
+    SQLRETURN FakeGetDescRec(SQLHDESC /*desc*/, SQLSMALLINT /*record*/, SQLTCHAR* name, SQLSMALLINT buffer_length,
+                             SQLSMALLINT* length, SQLSMALLINT* /*type*/, SQLSMALLINT* /*subtype*/, SQLLEN* /*octets*/,
+                             SQLSMALLINT* /*precision*/, SQLSMALLINT* /*scale*/, SQLSMALLINT* /*nullable*/) {
+        return WriteBaseString(name, buffer_length, length, false);
+    }
+
+    SQLRETURN FakeNativeSql(SQLHDBC /*dbc*/, SQLTCHAR* /*in*/, SQLINTEGER /*in_length*/, SQLTCHAR* out,
+                            SQLINTEGER buffer_length, SQLINTEGER* length) {
+        return WriteBaseString(out, buffer_length, length, false);
+    }
+
+    SQLRETURN FakeGetDiagRec(SQLSMALLINT /*type*/, SQLHANDLE /*handle*/, SQLSMALLINT /*record*/, SQLTCHAR* /*state*/,
+                             SQLINTEGER* /*native*/, SQLTCHAR* message, SQLSMALLINT buffer_length, SQLSMALLINT* length) {
+        return WriteBaseString(message, buffer_length, length, false);
+    }
+
     template <typename Function>
     RdsPlatform::FuncHandle AsFuncHandle(Function* function) {
         return reinterpret_cast<RdsPlatform::FuncHandle>(function);
@@ -194,6 +238,11 @@ namespace {
                 {RdsFuncNames::ParamData, AsFuncHandle(&FakeParamData)},
                 {RdsFuncNames::SetPos, AsFuncHandle(&FakeSetPos)},
                 {RdsFuncNames::BulkOperations, AsFuncHandle(&FakeBulkOperations)},
+                {RdsFuncNames::DescribeCol, AsFuncHandle(&FakeDescribeCol)},
+                {RdsFuncNames::GetCursorName, AsFuncHandle(&FakeGetCursorName)},
+                {RdsFuncNames::GetDescRec, AsFuncHandle(&FakeGetDescRec)},
+                {RdsFuncNames::NativeSql, AsFuncHandle(&FakeNativeSql)},
+                {RdsFuncNames::GetDiagRec, AsFuncHandle(&FakeGetDiagRec)},
             };
             const auto found = FUNCTIONS.find(name);
             return found != FUNCTIONS.end() ? found->second : nullptr;
@@ -228,6 +277,7 @@ protected:
     ENV env_;
     DBC dbc_;
     STMT stmt_;
+    DESC desc_{};
     int base_dbc_ = 0;
     int base_stmt_ = 0;
     std::unique_ptr<DefaultPlugin> chain_;
@@ -243,6 +293,8 @@ protected:
         dbc_.plugin_head = chain_.get();
         stmt_.dbc = &dbc_;
         stmt_.wrapped_stmt = &base_stmt_;
+        desc_.dbc = &dbc_;
+        desc_.wrapped_desc = &base_stmt_;
     }
 
     // The app's and the base driver's SQLWCHAR: true for 4 bytes.
@@ -250,6 +302,73 @@ protected:
         env_.use_4_bytes_user_app = four_byte_app;
         env_.driver_lib_loader->SetUse4BytesBaseDriver(four_byte_base);
         g_base.four_byte = four_byte_base;
+    }
+
+    // A function that returns a string of the base driver's, and the wrapper's record for a cut only its conversion
+    // made (none for the diagnostic functions).
+    struct StringCall {
+        std::string name;
+        std::function<SQLRETURN(SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length)> call;
+        std::unique_ptr<ErrInfo>* err;
+    };
+
+    template <typename Call>
+    static SQLRETURN WithShortLength(SQLINTEGER* length, const Call& call) {
+        SQLSMALLINT short_length = static_cast<SQLSMALLINT>(*length);
+        const SQLRETURN ret = call(&short_length);
+        *length = short_length;
+        return ret;
+    }
+
+    void ClearErrors() {
+        dbc_.err.reset();
+        stmt_.err.reset();
+        desc_.err.reset();
+    }
+
+    // BufferLength and the length count characters.
+    std::vector<StringCall> NameCalls() {
+        return {
+            {"SQLDescribeCol",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* name_length) {
+                     return RDS_SQLDescribeCol(&stmt_, 1, static_cast<SQLTCHAR*>(out),
+                                               static_cast<SQLSMALLINT>(buffer_length), name_length, nullptr, nullptr,
+                                               nullptr, nullptr);
+                 });
+             },
+             &stmt_.err},
+            {"SQLGetCursorName",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* name_length) {
+                     return RDS_SQLGetCursorName(&stmt_, static_cast<SQLTCHAR*>(out),
+                                                 static_cast<SQLSMALLINT>(buffer_length), name_length);
+                 });
+             },
+             &stmt_.err},
+            {"SQLGetDescRec",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* name_length) {
+                     return RDS_SQLGetDescRec(&desc_, 1, static_cast<SQLTCHAR*>(out),
+                                              static_cast<SQLSMALLINT>(buffer_length), name_length, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr);
+                 });
+             },
+             &desc_.err},
+            {"SQLNativeSql",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return RDS_SQLNativeSql(&dbc_, nullptr, SQL_NTS, static_cast<SQLTCHAR*>(out), buffer_length, length);
+             },
+             &dbc_.err},
+            {"SQLGetDiagRec",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* text_length) {
+                     return RDS_SQLGetDiagRec(SQL_HANDLE_STMT, &stmt_, 1, nullptr, nullptr, static_cast<SQLTCHAR*>(out),
+                                              static_cast<SQLSMALLINT>(buffer_length), text_length, false);
+                 });
+             },
+             nullptr},
+        };
     }
 };
 
@@ -469,5 +588,25 @@ TEST_F(WcharBindingTest, BoundParameter_OutputCopiedBackAfterTheParamDataThatRun
         ASSERT_EQ(SQL_SUCCESS, SQLParamData(&stmt_, &asked));
         EXPECT_EQ(std::u32string(8, U'Z'), out) << set_pos;
     }
+}
+
+// The name functions convert the base driver's name in a buffer of their own, which a negative BufferLength sized: too
+// large to allocate, it threw out of the call. It's HY090 with nothing called or written, as the driver manager reports
+// it (SQLGetDiagRec posts no record about itself).
+TEST_F(WcharBindingTest, NameFunctions_NegativeBufferLengthIsHY090) {
+    UseWidths(true, false);
+    g_base.text = "abc";
+    for (const StringCall& c : NameCalls()) {
+        ClearErrors();
+        std::u32string out(4, U'Z');
+        SQLINTEGER length = 77;
+        EXPECT_EQ(SQL_ERROR, c.call(out.data(), -1, &length)) << c.name;
+        EXPECT_EQ(std::u32string(4, U'Z'), out) << c.name;
+        EXPECT_EQ(77, length) << c.name;
+        if (c.err != nullptr) {
+            EXPECT_TRUE(*c.err != nullptr && (*c.err)->sqlstate == "HY090") << c.name;
+        }
+    }
+    EXPECT_EQ(0, g_base.string_calls);
 }
 #endif
