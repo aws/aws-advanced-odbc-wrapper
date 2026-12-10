@@ -19,6 +19,7 @@
 #include "rds_lib_loader.h"
 #include "rds_strings.h"
 
+#include <algorithm>
 #include <mutex>
 
 OdbcHelper::OdbcHelper(const std::shared_ptr<RdsLibLoader> &lib_loader, const ENV* env) {
@@ -434,6 +435,58 @@ size_t OdbcHelper::GetTargetByteCount(const bool wrapper_call, const size_t char
     const size_t multiplier = !wrapper_call && GetUse4BytesUserApp() ? 2 : 1;
     return char_count * multiplier * sizeof(SQLTCHAR);
 }
+
+#if UNICODE
+DriverStringResult OdbcHelper::FetchDriverString(
+    const std::function<RdsLibResult(SQLTCHAR*, size_t, size_t*)>& call,
+    void* app_out,
+    const size_t buffer_length,
+    const bool count_bytes,
+    const size_t max_length,
+    const bool wrapper_call) const
+{
+    DriverStringResult result;
+    const bool app_4_byte = !wrapper_call && GetUse4BytesUserApp();
+    const bool driver_4_byte = GetUse4BytesBaseDriver();
+    const size_t driver_step = driver_4_byte ? 2 : 1;  // SQLTCHARs per base driver character
+    const size_t app_unit = count_bytes ? (app_4_byte ? 2 : 1) * sizeof(SQLTCHAR) : 1;
+    const size_t driver_unit = count_bytes ? driver_step * sizeof(SQLTCHAR) : 1;
+    // The app's room in whole characters, the terminator's included
+    const size_t app_chars = app_out ? buffer_length / app_unit : 0;
+    const size_t max_room = std::max<size_t>(max_length / driver_unit, 1);
+
+    // As many of the base driver's characters as the app's buffer holds; none when it has none, as some base drivers
+    // size what they report by the first request's room (psqlODBC's SQLGetDiagRec)
+    size_t room = std::min(app_chars, max_room);
+    std::vector<SQLTCHAR> buffer(room * driver_step, 0);
+    size_t full = 0;
+    result.res = call(room > 0 ? buffer.data() : nullptr, room * driver_unit, &full);
+    full /= driver_unit;
+    if (SQL_SUCCEEDED(result.res.fn_result) && (room > 0 ? full >= room : full > 0) && room < max_room) {
+        // Cut: once more with room for all of it, so that the app's buffer is filled and the length counts it whole
+        room = std::min(full + 1, max_room);
+        buffer.assign(room * driver_step, 0);
+        full = 0;
+        result.res = call(buffer.data(), room * driver_unit, &full);
+        full /= driver_unit;
+    }
+    if (!SQL_SUCCEEDED(result.res.fn_result)) {
+        return result;
+    }
+
+    // What the base driver wrote, up to its terminator
+    const size_t limit = room > 0 ? std::min(full, room - 1) : 0;
+    const std::string utf8 = ConvertUserAppToUTF8(driver_4_byte, buffer.data(), static_cast<SQLINTEGER>(limit));
+    size_t length = CopyUTF8ToAppChars(utf8, app_chars > 0 ? app_out : nullptr, app_chars, app_4_byte);
+    // Still cut (the string grew, or is longer than max_length): the rest counted in the base driver's characters
+    if (full > limit) {
+        length += full - limit;
+    }
+    result.length = length * app_unit;
+    result.truncated = app_out != nullptr && length >= app_chars;
+    return result;
+}
+#endif
 
 bool OdbcHelper::IsStringConnectAttr(const SQLINTEGER attribute) {
     switch (attribute) {

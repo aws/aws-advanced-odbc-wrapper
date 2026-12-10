@@ -59,6 +59,7 @@ namespace {
         bool data_asked = false;
         std::string text;  // what its string functions return
         int string_calls = 0;
+        bool diag_records_by_room = false;  // SQLGetDiagRec as psqlODBC's, below
     };
     FakeBase g_base;
 
@@ -216,6 +217,14 @@ namespace {
 
     SQLRETURN FakeGetDiagRec(SQLSMALLINT /*type*/, SQLHANDLE /*handle*/, SQLSMALLINT /*record*/, SQLTCHAR* /*state*/,
                              SQLINTEGER* /*native*/, SQLTCHAR* message, SQLSMALLINT buffer_length, SQLSMALLINT* length) {
+        if (g_base.diag_records_by_room && buffer_length > 0) {
+            // psqlODBC splits a message into records of the first request's room, less the NUL
+            const std::string whole = g_base.text;
+            g_base.text = whole.substr(0, static_cast<size_t>(buffer_length) - 1);
+            const SQLRETURN ret = WriteBaseString(message, buffer_length, length, false);
+            g_base.text = whole;
+            return ret;
+        }
         return WriteBaseString(message, buffer_length, length, false);
     }
 
@@ -369,6 +378,31 @@ protected:
              },
              nullptr},
         };
+    }
+
+    // Each call gets text into an app's buffer of room characters (16 in all, to see what is written past them). The
+    // app gets expected and its length in characters, also for a call without a buffer, and the call returns
+    // expected_ret: with a cut, also the wrapper's 01004 when it posts one.
+    template <typename AppChar>
+    void ExpectString(const std::vector<StringCall>& calls, bool in_bytes, const std::string& text, SQLINTEGER room,
+                      const std::string& expected, SQLINTEGER expected_chars, SQLRETURN expected_ret) {
+        const SQLINTEGER unit = in_bytes ? static_cast<SQLINTEGER>(sizeof(AppChar)) : 1;
+        g_base.text = text;
+        for (const StringCall& c : calls) {
+            ClearErrors();
+            std::basic_string<AppChar> out(16, AppChar{'Z'});
+            SQLINTEGER length = 0;
+            EXPECT_EQ(expected_ret, c.call(out.data(), room * unit, &length)) << c.name;
+            EXPECT_EQ(expected, AppText(out.data(), sizeof(AppChar) == 4)) << c.name;
+            EXPECT_EQ(std::basic_string<AppChar>(16 - room, AppChar{'Z'}), out.substr(room)) << c.name;
+            EXPECT_EQ(expected_chars * unit, length) << c.name;
+            if (expected_ret == SQL_SUCCESS_WITH_INFO && c.err != nullptr) {
+                EXPECT_TRUE(*c.err != nullptr && (*c.err)->sqlstate == "01004") << c.name;
+            }
+
+            EXPECT_EQ(SQL_SUCCESS, c.call(nullptr, 0, &length)) << c.name;
+            EXPECT_EQ(expected_chars * unit, length) << c.name;
+        }
     }
 };
 
@@ -608,5 +642,34 @@ TEST_F(WcharBindingTest, NameFunctions_NegativeBufferLengthIsHY090) {
         }
     }
     EXPECT_EQ(0, g_base.string_calls);
+}
+
+// The name functions count BufferLength and the length in characters, a 4-byte app's in code points. Its buffer is
+// filled, a name cut where it ends (with a 01004 when only the conversion cut it), and the length counts the whole
+// name, also without a buffer. The app got half its buffer, a name cut in UTF-16 units, and their count.
+TEST_F(WcharBindingTest, NameFunctions_FourByteApp_FillTheBufferAndCountCodePoints) {
+    UseWidths(true, false);
+    ExpectString<char32_t>(NameCalls(), false, "abcdef" + EMOJI, 8, "abcdef" + EMOJI, 7, SQL_SUCCESS);
+    ExpectString<char32_t>(NameCalls(), false, "a" + EMOJI + EMOJI + EMOJI + "b", 4, "a" + EMOJI + EMOJI, 5,
+                           SQL_SUCCESS_WITH_INFO);
+}
+
+// A call for the message's length alone gives the base driver no buffer either: psqlODBC sizes a message's records by
+// the first request's room, so the length counts the whole message only then.
+TEST_F(WcharBindingTest, NameFunctions_FourByteApp_DiagRecLengthAloneGivesTheBaseDriverNoBuffer) {
+    UseWidths(true, false);
+    g_base.text = "abc";
+    g_base.diag_records_by_room = true;
+    SQLSMALLINT length = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagRec(SQL_HANDLE_STMT, &stmt_, 1, nullptr, nullptr, nullptr, 0, &length, false));
+    EXPECT_EQ(3, length);
+}
+
+// A 2-byte app over a 4-byte base driver counts UTF-16 units, two for U+1F600. A name that fits the base driver's
+// characters but not the app's is cut with a 01004; it was cut with SQL_SUCCESS, and lengths counted code points.
+TEST_F(WcharBindingTest, NameFunctions_TwoByteAppFourByteBase_CountUtf16UnitsAndReportTheCut) {
+    UseWidths(false, true);
+    ExpectString<char16_t>(NameCalls(), false, "a" + EMOJI + "b", 8, "a" + EMOJI + "b", 4, SQL_SUCCESS);
+    ExpectString<char16_t>(NameCalls(), false, "a" + EMOJI + "b", 3, "a", 4, SQL_SUCCESS_WITH_INFO);
 }
 #endif
