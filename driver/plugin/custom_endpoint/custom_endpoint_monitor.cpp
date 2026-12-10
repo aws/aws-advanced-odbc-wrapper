@@ -49,7 +49,10 @@ CustomEndpointMonitor::CustomEndpointMonitor(
       exponential_backoff_rate_{ exponential_backoff_rate }
 {
     if (max_refresh_rate_ms_ < refresh_rate_ms_) {
-        LOG(WARNING) << "Custom endpoint max refresh rate is below the refresh rate. Using refresh rate instead.";
+        LOG(WARNING) << "Custom endpoint max refresh rate of " 
+                     << max_refresh_rate_ms_.count() << "ms is below the refresh rate of " 
+                     << refresh_rate_ms_.count() << "ms. Using refresh rate of " 
+                     << refresh_rate_ms_.count() << "ms instead.";
         max_refresh_rate_ms_ = refresh_rate_ms_;
     }
     AwsSdkHelper::Init();

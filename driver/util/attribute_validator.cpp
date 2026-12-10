@@ -62,7 +62,7 @@ bool AttributeValidator::ShouldKeyBeUnsignedInt(const std::string& key) {
 bool AttributeValidator::ShouldKeyBePositiveInt(const std::string& key) {
     static const std::unordered_set<std::string> POSITIVE_KEYS = {
         KEY_CUSTOM_ENDPOINT_BACKOFF_RATE,
-        KEY_CUSTOM_ENDPOINT_INTERVAL_MS
+        KEY_CUSTOM_ENDPOINT_INTERVAL_MS,
     };
     return POSITIVE_KEYS.contains(key);
 }
