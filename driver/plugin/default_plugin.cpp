@@ -141,9 +141,25 @@ SQLRETURN DefaultPlugin::Connect(
         if (key == SQL_ATTR_LOGIN_TIMEOUT || key == SQL_ATTR_CONNECTION_TIMEOUT) {
             continue;
         }
-        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
-            dbc->wrapped_dbc, key, val.first, val.second
-        );
+#if UNICODE
+        // A string value is the app's, as SQLSetConnectAttr got it: the base driver gets its own characters.
+        if (this->odbc_helper_->NeedsConversion() && val.first && OdbcHelper::IsStringConnectAttr(key)
+            && (val.second == SQL_NTS || val.second > 0)) {
+            // The length counts bytes; ConvertInput takes the app's characters.
+            const SQLINTEGER value_chars = val.second > 0
+                ? val.second / static_cast<SQLINTEGER>(this->odbc_helper_->GetTargetByteCount(false, 1))
+                : val.second;
+            const auto value_converted = this->odbc_helper_->ConvertInput(static_cast<SQLTCHAR*>(val.first), value_chars);
+            res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
+                dbc->wrapped_dbc, key, value_converted.tchar_ptr, value_converted.BaseLength(val.second)
+            );
+        } else
+#endif
+        {
+            res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
+                dbc->wrapped_dbc, key, val.first, val.second
+            );
+        }
         if (!SQL_SUCCEEDED(res.fn_result)) {
             LOG(WARNING) << "Error setting connection attribute: " << key;
             has_conn_attr_errors  = true;
