@@ -24,6 +24,7 @@
 #include "../../driver/error.h"
 #include "../../driver/host_list_providers/host_list_provider.h"
 #include "../../driver/odbcapi_rds_helper.h"
+#include "../../driver/plugin/default_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
@@ -67,6 +68,28 @@ namespace {
         return truncated ? SQL_SUCCESS_WITH_INFO : SQL_SUCCESS;
     }
 
+    // The cursor name the base driver read: NameLength characters, or up to the terminator for SQL_NTS. A 4-byte
+    // base driver reads 4-byte characters.
+    bool base_reads_4_bytes = false;
+    std::vector<uint32_t> base_cursor_name;
+
+    template <typename Char>
+    void ReadCursorName(const Char* name, SQLSMALLINT name_length) {
+        for (SQLSMALLINT i = 0; name_length == SQL_NTS ? name[i] != 0 : i < name_length; ++i) {
+            base_cursor_name.push_back(name[i]);
+        }
+    }
+
+    SQLRETURN FakeSetCursorName(SQLHSTMT /*statement_handle*/, SQLTCHAR* name, SQLSMALLINT name_length) {
+        base_cursor_name.clear();
+        if (base_reads_4_bytes) {
+            ReadCursorName(reinterpret_cast<const uint32_t*>(name), name_length);
+        } else {
+            ReadCursorName(name, name_length);
+        }
+        return SQL_SUCCESS;
+    }
+
     // Nothing is loaded from the path; RDS_InitializeConnection only compares it with BASE_DRIVER.
     class FakeBaseDriver : public RdsLibLoader {
     public:
@@ -78,6 +101,9 @@ namespace {
             }
             if (function_name == RdsFuncNames::DriverConnect) {
                 return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeDriverConnect);
+            }
+            if (function_name == RdsFuncNames::SetCursorName) {
+                return reinterpret_cast<RdsPlatform::FuncHandle>(&FakeSetCursorName);
             }
             return nullptr;
         }
@@ -219,3 +245,32 @@ TEST_F(DefaultPluginTest, DriverConnect_FourByteApp_OneCharacterBufferIsTerminat
     EXPECT_EQ(0U, out);
 }
 #endif
+
+#ifdef UNICODE
+// A new base statement gets exactly the cursor name the application set, in the base driver's characters, whatever
+// the name's UTF-8 byte count.
+TEST_F(DefaultPluginTest, Execute_NewBaseStatementGetsTheWholeCursorName) {
+#ifdef _WIN32
+    const bool widths[] = {false};
+#else // _WIN32
+    const bool widths[] = {false, true};
+#endif // _WIN32
+    for (const bool base_4_byte : widths) {
+        SCOPED_TRACE(base_4_byte ? "4-byte base driver" : "2-byte base driver");
+        env_.driver_lib_loader->SetUse4BytesBaseDriver(base_4_byte);
+        base_reads_4_bytes = base_4_byte;
+        DBC& dbc = NewHandle();
+        dbc.wrapped_dbc = &fake_handle;
+        STMT stmt;
+        stmt.dbc = &dbc;
+        stmt.cursor_name = "c\xC3\xBCrsor";
+        std::vector<SQLTCHAR> text = AppString("SELECT 1");
+
+        DefaultPlugin(&dbc).Execute(&stmt, text.data(), SQL_NTS);
+        EXPECT_EQ(std::vector<uint32_t>({'c', 0xFC, 'r', 's', 'o', 'r'}), base_cursor_name);
+    }
+    // The width is shared by every loader of the same driver path.
+    env_.driver_lib_loader->SetUse4BytesBaseDriver(false);
+    base_reads_4_bytes = false;
+}
+#endif // UNICODE

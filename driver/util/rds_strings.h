@@ -170,6 +170,22 @@ inline size_t WriteUtf32ToSqltchar(const std::u32string &utf32, SQLTCHAR *out, c
     return actual;
 }
 
+// Writes UTF-8 text into an app's buffer of buffer_chars characters, in the app's characters: UTF-16 units, or code
+// points for an app with a 4-byte SQLWCHAR. Returns the text's full length in those characters, which is what a W
+// function reports. A text that doesn't fit is cut to a terminated prefix, which keeps a surrogate pair whole. Writes
+// nothing when out is null or buffer_chars is 0.
+inline size_t CopyUTF8ToAppChars(const std::string& utf8, void* out, size_t buffer_chars, bool user_4_byte) {
+    const size_t room = out != nullptr ? buffer_chars : 0;
+    if (!user_4_byte) {
+        return static_cast<size_t>(CopyUTF8ToUTF16Buffer(static_cast<uint16_t*>(out), room, utf8));
+    }
+    const std::u32string text = Utf::Utf8ToUtf32(utf8);
+    if (room > 0) {
+        WriteUtf32ToSqltchar(text, static_cast<SQLTCHAR*>(out), room - 1);
+    }
+    return text.size();
+}
+
 // Expand UTF16 (2-byte) into UTF32 (4-byte)
 inline size_t ConvertUTF16ToUTF32(const SQLTCHAR* src, SQLTCHAR* dst, const size_t src_len, const size_t dst_len) {
     if (src == nullptr || dst == nullptr || dst_len < 2) {

@@ -178,6 +178,19 @@ namespace {
             return SQL_ERROR;
         }
     }
+
+#ifndef UNICODE
+    // An ANSI app's text: in_length bytes up to a NUL, or up to the NUL for SQL_NTS (or any length below 0). The text
+    // needn't end in a NUL, so it is never read past in_length.
+    std::string AnsiAppText(const SQLTCHAR* in, SQLINTEGER in_length)
+    {
+        if (in == nullptr) {
+            return "";
+        }
+        const char* chars = reinterpret_cast<const char*>(in);
+        return in_length >= 0 ? std::string(chars, strnlen(chars, static_cast<size_t>(in_length))) : std::string(chars);
+    }
+#endif
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -922,28 +935,26 @@ SQLRETURN RDS_SQLConnect(
 #endif
     std::string conn_str_utf8;
     std::string current_utf8;
-    size_t load_len = -1;
+    // Each name: NameLength characters (bytes in ANSI), or up to the NUL for SQL_NTS
     if (ServerName) {
         // Load input DSN followed by Base DSN retrieved from input DSN
 #ifdef UNICODE
         current_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, ServerName, NameLength1);
 #else
-        current_utf8 = reinterpret_cast<const char *>(ServerName);
+        current_utf8 = AnsiAppText(ServerName, NameLength1);
 #endif
-        load_len = NameLength1 == SQL_NTS ? current_utf8.length() : NameLength1;
-        OdbcDsnHelper::LoadAll(current_utf8.substr(0, load_len), dbc->conn_attr);
+        OdbcDsnHelper::LoadAll(current_utf8, dbc->conn_attr);
 #ifdef UNICODE
         if (!use_4_bytes_user_app && !dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
             current_utf8 = ConvertUserAppToUTF8(true, ServerName, NameLength1);
-            load_len = NameLength1 == SQL_NTS ? current_utf8.length() : NameLength1;
-            OdbcDsnHelper::LoadAll(current_utf8.substr(0, load_len), dbc->conn_attr);
+            OdbcDsnHelper::LoadAll(current_utf8, dbc->conn_attr);
             if (dbc->conn_attr.contains(KEY_DRIVER) || dbc->conn_attr.contains(KEY_DSN)) {
                 use_4_bytes_user_app = true;
                 dbc->env->use_4_bytes_user_app.store(true);
             }
         }
 #endif
-        dbc->conn_attr.insert_or_assign(KEY_DSN, current_utf8.substr(0, load_len));
+        dbc->conn_attr.insert_or_assign(KEY_DSN, current_utf8);
         conn_str_utf8 += "DSN=" + current_utf8 + ";";
     } else {
         // Error, no DSN
@@ -957,11 +968,10 @@ SQLRETURN RDS_SQLConnect(
 #ifdef UNICODE
         current_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, UserName, NameLength2);
 #else
-        current_utf8 = reinterpret_cast<const char *>(UserName);
+        current_utf8 = AnsiAppText(UserName, NameLength2);
 #endif
-        load_len = NameLength2 == SQL_NTS ? current_utf8.length() : NameLength2;
-        if (!current_utf8.substr(0, load_len).empty()) {
-            dbc->conn_attr.insert_or_assign(KEY_DB_USERNAME, current_utf8.substr(0, load_len));
+        if (!current_utf8.empty()) {
+            dbc->conn_attr.insert_or_assign(KEY_DB_USERNAME, current_utf8);
             conn_str_utf8 += "UID=" + current_utf8 + ";";
         }
     }
@@ -969,11 +979,10 @@ SQLRETURN RDS_SQLConnect(
 #ifdef UNICODE
         current_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, Authentication, NameLength3);
 #else
-        current_utf8 = reinterpret_cast<const char *>(Authentication);
+        current_utf8 = AnsiAppText(Authentication, NameLength3);
 #endif
-        load_len = NameLength3 == SQL_NTS ? current_utf8.length() : NameLength3;
-        if (!current_utf8.substr(0, load_len).empty()) {
-            dbc->conn_attr.insert_or_assign(KEY_DB_PASSWORD, current_utf8.substr(0, load_len));
+        if (!current_utf8.empty()) {
+            dbc->conn_attr.insert_or_assign(KEY_DB_PASSWORD, current_utf8);
             conn_str_utf8 += "PWD=" + current_utf8 + ";";
         }
     }
@@ -1111,7 +1120,7 @@ SQLRETURN RDS_SQLDriverConnect(
 #ifdef UNICODE
         conn_str_utf8 = ConvertUserAppToUTF8(use_4_bytes_user_app, InConnectionString, StringLength1);
 #else
-        conn_str_utf8 = reinterpret_cast<const char *>(InConnectionString);
+        conn_str_utf8 = AnsiAppText(InConnectionString, StringLength1);
 #endif
     }
 
@@ -1286,27 +1295,38 @@ SQLRETURN RDS_SQLExecDirect(
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
 
-    // ODBC: HY090; an empty text would run the statement prepared on the handle.
+    // ODBC: HY009 for a null text; HY090 for an invalid length. An empty text would run the statement prepared on
+    // the handle.
+    if (StatementText == nullptr) {
+        stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - StatementText is a null pointer", ERR_INVALID_USE_OF_NULL_POINTER);
+        return SQL_ERROR;
+    }
     if (TextLength != SQL_NTS && TextLength <= 0) {
         stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - Invalid string or buffer length", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
         return SQL_ERROR;
     }
 
-    SQLTCHAR* stmt_text = StatementText;
 #if UNICODE
     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-    std::vector<uint16_t> stmt_utf16;
-    if (StatementText) {
-        const std::string utf8 = ConvertUserAppToUTF8(
-            odbc_helper->GetUse4BytesUserApp(), StatementText, TextLength);
-        // Plugin chain expects UTF16
-        stmt_utf16 = ConvertUTF8ToUTF16(utf8);
-        stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_utf16.data());
-    }
+    const std::string utf8 = ConvertUserAppToUTF8(
+        odbc_helper->GetUse4BytesUserApp(), StatementText, TextLength);
+    // Plugin chain expects UTF16
+    std::vector<uint16_t> stmt_utf16 = ConvertUTF8ToUTF16(utf8);
+    SQLTCHAR* stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_utf16.data());
+    const SQLINTEGER text_length = TextLength;
+#else
+    // The chain reads the text to its NUL, so it gets the TextLength bytes as a terminated copy, with their length.
+    std::string stmt_ansi = AnsiAppText(StatementText, TextLength);
+    SQLTCHAR* stmt_text = reinterpret_cast<SQLTCHAR*>(stmt_ansi.data());
+    const auto text_length = static_cast<SQLINTEGER>(stmt_ansi.size());
 #endif
+    if (stmt_text[0] == 0) {
+        stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - Invalid string or buffer length", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
+    }
 
     if (dbc->plugin_head) {
-        return dbc->plugin_head->Execute(StatementHandle, stmt_text, TextLength);
+        return dbc->plugin_head->Execute(StatementHandle, stmt_text, text_length);
     }
 
     LOG(ERROR) << "Cannot execute without an open connection";
@@ -1410,6 +1430,12 @@ SQLRETURN RDS_SQLGetCursorName(
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
 
+    // BufferLength counts characters and can't be negative (HY090, as the driver manager checks). Nothing is written.
+    if (BufferLength < 0) {
+        stmt->err = std::make_unique<ErrInfo>("SQLGetCursorName - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
+    }
+
     if (stmt->wrapped_stmt) {
 #if UNICODE
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
@@ -1436,23 +1462,24 @@ SQLRETURN RDS_SQLGetCursorName(
             stmt->cursor_name = std::string("CUR_").append(std::to_string(stmt->dbc->unnamed_cursor_count++));
         }
         const std::string name = stmt->cursor_name;
-        const SQLULEN len = name.length();
-        if (CursorName) {
 #ifdef UNICODE
-            const SQLLEN written = CopyUTF8ToUTF16Buffer(reinterpret_cast<uint16_t*>(CursorName), static_cast<size_t>(BufferLength), name);
-            if (dbc->plugin_service) {
-                const size_t buf_bytes = static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR);
-                dbc->plugin_service->GetOdbcHelper()->ConvertWrapperOutputToTarget(CursorName, written, buf_bytes);
-            }
+        // The length in the app's characters (UTF-16 units, or code points for a 4-byte SQLWCHAR)
+        const SQLULEN len = CopyUTF8ToAppChars(
+            name, CursorName, static_cast<size_t>(BufferLength), env->use_4_bytes_user_app.load());
 #else
+        const SQLULEN len = name.length();
+        if (CursorName && BufferLength > 0) {
             snprintf(reinterpret_cast<char*>(CursorName), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", name.c_str());
+        }
 #endif
-            if (len >= BufferLength) {
-                ret = SQL_SUCCESS_WITH_INFO;
-            }
+        if (CursorName && len >= static_cast<SQLULEN>(BufferLength)) {
+            const std::string message = "SQLGetCursorName - The cursor name was truncated: the buffer needs "
+                + std::to_string(len + 1) + " characters";
+            stmt->err = std::make_unique<ErrInfo>(message, WARN_STRING_DATA_RIGHT_TRUNCATED);
+            ret = SQL_SUCCESS_WITH_INFO;
         }
         if (NameLengthPtr) {
-            *NameLengthPtr = static_cast<SQLSMALLINT>(len * sizeof(SQLTCHAR));
+            *NameLengthPtr = static_cast<SQLSMALLINT>(len);
         }
     }
 
@@ -1844,7 +1871,10 @@ SQLRETURN RDS_SQLGetDiagField(
             }
 
             // Pass info back to caller
-            if (char_value) {
+            if (BufferLength < 0 && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
+                // A string field needs a BufferLength of 0 or more; nothing is written.
+                ret = SQL_ERROR;
+            } else if (char_value) {
                 len = char_value->size();
                 if (DiagInfoPtr) {
                     const size_t capacity = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
@@ -1890,8 +1920,14 @@ SQLRETURN RDS_SQLGetDiagRec(
     std::optional<ErrInfo> err;
     bool has_underlying_data = false;
 
-#if UNICODE
     env = RDS_GetEnvFromHandle(HandleType, Handle);
+    // BufferLength counts characters and can't be negative: an error, with nothing written and no record (SQLGetDiagRec
+    // posts none about itself). unixODBC passes the request for a driver's record through without checking it.
+    if (BufferLength < 0) {
+        return env ? SQL_ERROR : SQL_INVALID_HANDLE;
+    }
+
+#if UNICODE
     SQLTCHAR new_state_buffer[MAX_SQL_STATE_LEN * 2] = {0};
     std::vector<SQLTCHAR> new_msg_vector(static_cast<size_t>(BufferLength) * 2, '\0');
     SQLTCHAR* new_msg_buffer = new_msg_vector.data();
@@ -2078,26 +2114,24 @@ SQLRETURN RDS_SQLGetDiagRec(
             snprintf(reinterpret_cast<char*>(SQLState), MAX_SQL_STATE_LEN, "%s", err->sqlstate.c_str());
 #endif
         }
-        const SQLLEN err_len = static_cast<SQLLEN>(err->error_msg.size());
+#ifdef UNICODE
+        // The length in the app's characters (UTF-16 units, or code points for a 4-byte SQLWCHAR), not in UTF-8 bytes
+        const auto err_len = static_cast<SQLLEN>(CopyUTF8ToAppChars(
+            err->error_msg, MessageText, static_cast<size_t>(BufferLength), user_4_byte && !WrapperCall));
+#else
+        const auto err_len = static_cast<SQLLEN>(err->error_msg.size());
+        if (MessageText && (BufferLength > 0)) {
+            snprintf(reinterpret_cast<char*>(MessageText), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", err->error_msg.c_str());
+        }
+#endif
         if (TextLengthPtr) {
             *TextLengthPtr = static_cast<SQLSMALLINT>(err_len);
             if (BufferLength == 0) {
                 ret = SQL_SUCCESS_WITH_INFO;
             }
         }
-        if (MessageText && (BufferLength > 0) && !err->error_msg.empty()) {
-#ifdef UNICODE
-            const SQLLEN written = CopyUTF8ToUTF16Buffer(reinterpret_cast<uint16_t*>(MessageText), static_cast<size_t>(BufferLength), err->error_msg);
-            OdbcHelper::ConvertWrapperOutputToTarget(user_4_byte, WrapperCall, MessageText, written, app_msg_bytes);
-#else
-            const SQLLEN written = snprintf(reinterpret_cast<char*>(MessageText), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", err->error_msg.c_str());
-#endif
-            if (written >= BufferLength) {
-                ret = SQL_SUCCESS_WITH_INFO;
-            }
-            if (TextLengthPtr) {
-                *TextLengthPtr = static_cast<SQLSMALLINT>(written);
-            }
+        if (MessageText && (BufferLength > 0) && err_len >= BufferLength) {
+            ret = SQL_SUCCESS_WITH_INFO;
         }
         if (NativeErrorPtr) {
             *NativeErrorPtr = static_cast<SQLINTEGER>(err->native_err);
@@ -2114,8 +2148,13 @@ SQLRETURN RDS_SQLGetDiagRec(
             snprintf(reinterpret_cast<char*>(SQLState), MAX_SQL_STATE_LEN, "%s", NO_DATA_SQL_STATE);
 #endif
         }
-        if (MessageText) {
+        if (MessageText && (BufferLength > 0)) {
+#ifdef UNICODE
+            // A terminator in the app's characters: 4 bytes for a 4-byte SQLWCHAR app.
+            CopyUTF8ToAppChars("", MessageText, static_cast<size_t>(BufferLength), user_4_byte && !WrapperCall);
+#else
             MessageText[0] = '\0';
+#endif
         }
         if (NativeErrorPtr) {
             *NativeErrorPtr = static_cast<SQLINTEGER>(NO_DATA_NATIVE_ERR);
@@ -2147,6 +2186,15 @@ SQLRETURN RDS_SQLGetInfo(
 
     if (dbc == nullptr) {
         return SQL_INVALID_HANDLE;
+    }
+
+    // BufferLength can't be negative, for any info type (HY090): driver managers reject it, but the base driver
+    // doesn't check it. Nothing is written.
+    if (BufferLength < 0) {
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        ClearError(dbc);
+        dbc->err = std::make_unique<ErrInfo>("SQLGetInfo - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
     }
 
     // Naming and version for Wrapper
@@ -2206,6 +2254,7 @@ SQLRETURN RDS_SQLGetInfo(
             case SQL_ASYNC_DBC_FUNCTIONS:
             case SQL_ASYNC_NOTIFICATION:
                 value = 1; // "Supported"
+                len = sizeof(SQLUINTEGER);
                 break;
             // TODO - Add other cases as needed
             default:
@@ -2217,26 +2266,36 @@ SQLRETURN RDS_SQLGetInfo(
         }
     }
     ret = SQL_SUCCESS;
+    // The wrapper answers this call itself, so it clears any earlier record
+    const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+    ClearError(dbc);
 
-    // Pass info back to caller
+    // Pass info back to caller. BufferLength and *StringLengthPtr count bytes of the caller's characters.
     if (char_value) {
+#ifdef UNICODE
+        // 4 bytes per character for a 4-byte SQLWCHAR app, also before a connect
+        const bool user_4_byte = dbc->env != nullptr && dbc->env->use_4_bytes_user_app.load();
+        const SQLULEN char_bytes = user_4_byte ? 2 * sizeof(SQLTCHAR) : sizeof(SQLTCHAR);
+        // The app's whole characters that fit in BufferLength bytes, the terminator included
+        const size_t buf_chars = static_cast<size_t>(BufferLength) / char_bytes;
+        len = CopyUTF8ToAppChars(char_value, InfoValuePtr, buf_chars, user_4_byte);
+#else
+        const SQLULEN char_bytes = sizeof(SQLTCHAR);
+        const size_t buf_chars = static_cast<size_t>(BufferLength);
         len = strlen(char_value);
         if (InfoValuePtr) {
-#ifdef UNICODE
-            const SQLLEN written = CopyUTF8ToUTF16Buffer(reinterpret_cast<uint16_t*>(InfoValuePtr), static_cast<size_t>(BufferLength), char_value);
-            if (dbc->plugin_service) {
-                dbc->plugin_service->GetOdbcHelper()->ConvertWrapperOutputToTarget(
-                    static_cast<SQLTCHAR*>(InfoValuePtr), written, static_cast<size_t>(BufferLength));
-            }
-#else
-            snprintf(static_cast<char*>(InfoValuePtr), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", char_value);
+            snprintf(static_cast<char*>(InfoValuePtr), buf_chars, "%s", char_value);
+        }
 #endif
-            if (len >= BufferLength) {
-                ret = SQL_SUCCESS_WITH_INFO;
-            }
+        const SQLULEN byte_len = len * char_bytes;
+        if (InfoValuePtr && len >= buf_chars) {
+            const std::string message = "SQLGetInfo - The value was truncated: the buffer needs "
+                + std::to_string(byte_len + char_bytes) + " bytes";
+            dbc->err = std::make_unique<ErrInfo>(message, WARN_STRING_DATA_RIGHT_TRUNCATED);
+            ret = SQL_SUCCESS_WITH_INFO;
         }
         if (StringLengthPtr) {
-            *StringLengthPtr = static_cast<SQLSMALLINT>(len * sizeof(SQLTCHAR));
+            *StringLengthPtr = static_cast<SQLSMALLINT>(byte_len);
         }
     } else {
         if (InfoValuePtr) {
@@ -2246,6 +2305,9 @@ SQLRETURN RDS_SQLGetInfo(
             else if (len == sizeof(SQLINTEGER)) {
                 *(static_cast<SQLUINTEGER*>(InfoValuePtr)) = static_cast<SQLUINTEGER>(value);
             }
+        }
+        if (StringLengthPtr) {
+            *StringLengthPtr = static_cast<SQLSMALLINT>(len);
         }
     }
 
@@ -2583,16 +2645,14 @@ SQLRETURN RDS_SQLSetCursorName(
         ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     }
 
-    std::string conn_str_utf8;
+    // NameLength characters (bytes in ANSI), or up to the NUL for SQL_NTS
 #ifdef UNICODE
-    conn_str_utf8 = ConvertUserAppToUTF8(
+    stmt->cursor_name = ConvertUserAppToUTF8(
         dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp(),
         CursorName, NameLength);
 #else
-    conn_str_utf8 = reinterpret_cast<const char *>(CursorName);
+    stmt->cursor_name = AnsiAppText(CursorName, NameLength);
 #endif
-    const size_t load_len = NameLength == SQL_NTS ? conn_str_utf8.length() : NameLength;
-    stmt->cursor_name = conn_str_utf8.substr(0, load_len);
     return ret;
 }
 
