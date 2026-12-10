@@ -1146,6 +1146,11 @@ SQLRETURN RDS_SQLDescribeCol(
     {
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
         if (odbc_helper->NeedsConversion()) {
+            // BufferLength counts characters and can't be negative (HY090, as the driver manager checks).
+            if (BufferLength < 0) {
+                stmt->err = std::make_unique<ErrInfo>("SQLDescribeCol - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+                return SQL_ERROR;
+            }
             // Bufferlength is in char count not bytes for SQLDescribeCol
             const size_t buf_bytes = static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR);
             auto name_buf = odbc_helper->AllocateConversionBuffer(buf_bytes);
@@ -1669,6 +1674,11 @@ SQLRETURN RDS_SQLGetDescRec(
     {
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
         if (odbc_helper->NeedsConversion()) {
+            // BufferLength counts characters and can't be negative (HY090).
+            if (BufferLength < 0) {
+                desc->err = std::make_unique<ErrInfo>("SQLGetDescRec - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+                return SQL_ERROR;
+            }
             // Bufferlength is in char count not bytes for SQLGetDescRec
             const size_t buf_bytes = static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR);
             auto name_buf = odbc_helper->AllocateConversionBuffer(buf_bytes);
@@ -2554,6 +2564,11 @@ SQLRETURN RDS_SQLNativeSql(
 #if UNICODE
     {
         if (odbc_helper->NeedsConversion()) {
+            // BufferLength counts characters and can't be negative (HY090, as the driver manager checks).
+            if (BufferLength < 0) {
+                dbc->err = std::make_unique<ErrInfo>("SQLNativeSql - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+                return SQL_ERROR;
+            }
             // Bufferlength is in char count not bytes for SQLNativeSQL
             const size_t buf_bytes = static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR);
             auto out_buf = odbc_helper->AllocateConversionBuffer(buf_bytes);
