@@ -410,6 +410,13 @@ bool RDS_HasOneRowCopies(STMT* stmt, bool rows);
 bool RDS_HasOneRowCopies(DESC* desc);
 bool RDS_RefuseMultiRowWithCopies(STMT* stmt, SQLINTEGER attribute, SQLULEN value, const char* function);
 bool RDS_RefuseCopiedBinding(STMT* stmt, bool rows, const char* function);
+// SQLSetDescField's field, or SQLSetDescRec as SQL_DESC_TYPE with its type, on a record of an ARD or APD: HYC00 on the
+// descriptor and true when the SQLWCHARs differ and it would make the record SQL_C_WCHAR, give a SQL_C_WCHAR one a
+// buffer, length or indicator, or change a record that has a copy. record_copy is RDS_HasRecordCopy's, taken before
+// desc->lock; the caller holds desc->lock.
+bool RDS_HasRecordCopy(DESC* desc, SQLSMALLINT record);
+bool RDS_RefuseWideRecord(DESC* desc, SQLSMALLINT record, SQLSMALLINT field, SQLPOINTER value, bool record_copy,
+    const char* function);
 
 // SQL_ERROR with HYC00 on the handle: what isn't supported with the copies.
 template <typename HandleT>

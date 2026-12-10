@@ -1412,12 +1412,22 @@ SQLRETURN SQL_API SQLSetDescRec(
         const DBC* dbc = desc->dbc;
         const ENV* env = dbc->env;
 
+    #if UNICODE && !defined(_WIN32)
+        // Before the descriptor's lock: a statement's lock is taken before its descriptors'.
+        const bool record_copy = RDS_HasRecordCopy(desc, RecNumber);
+    #endif
         const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
         ClearError(desc);
 
         if (!HasWrappedHandle(desc)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        if (RDS_RefuseWideRecord(desc, RecNumber, SQL_DESC_TYPE, reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(Type)),
+            record_copy, "SQLSetDescRec")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetDescRec>(env->driver_lib_loader, RdsFuncNames::SetDescRec,
             desc->wrapped_desc, RecNumber, Type, SubType, Length, Precision, Scale, DataPtr, StringLengthPtr, IndicatorPtr
         );
