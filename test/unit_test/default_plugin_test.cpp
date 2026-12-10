@@ -98,10 +98,20 @@ namespace {
 
     // The attributes the base driver got. Like psqlODBC, it refuses iODBC's.
     std::vector<SQLINTEGER> base_connect_attrs;
+    // The catalog it read: StringLength bytes, or up to the terminator for SQL_NTS.
+    std::vector<uint32_t> base_catalog;
 
-    SQLRETURN FakeSetConnectAttr(SQLHDBC /*connection_handle*/, SQLINTEGER attribute, SQLPOINTER /*value*/,
-                                 SQLINTEGER /*string_length*/) {
+    SQLRETURN FakeSetConnectAttr(SQLHDBC /*connection_handle*/, SQLINTEGER attribute, SQLPOINTER value,
+                                 SQLINTEGER string_length) {
         base_connect_attrs.push_back(attribute);
+        if (attribute == SQL_ATTR_CURRENT_CATALOG) {
+            const auto* text = static_cast<const SQLTCHAR*>(value);
+            const SQLINTEGER chars = string_length / static_cast<SQLINTEGER>(sizeof(SQLTCHAR));
+            base_catalog.clear();
+            for (SQLINTEGER i = 0; string_length == SQL_NTS ? text[i] != 0 : i < chars; ++i) {
+                base_catalog.push_back(text[i]);
+            }
+        }
         return attribute == IODBC_ATTR_APP_WCHAR_TYPE ? SQL_ERROR : SQL_SUCCESS;
     }
 
@@ -379,5 +389,26 @@ TEST_F(DefaultPluginTest, ConnectAndDriverConnect_TwoByteApp_FourByteCheckKeepsT
     EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(&dbc, nullptr, reinterpret_cast<SQLTCHAR*>(text.data()), 0, nullptr, 0,
                                               nullptr, SQL_DRIVER_NOPROMPT));
     EXPECT_FALSE(dbc.conn_attr.contains(KEY_DSN));
+}
+
+// A string attribute set before the connect reaches the base driver, at the connect, in its characters: a 4-byte
+// application's catalog, with SQL_NTS or a length in bytes, is the same three characters for a 2-byte base driver.
+TEST_F(DefaultPluginTest, ConnectAttrSetBeforeConnect_FourByteApp_BaseDriverGetsItsCharacters) {
+    for (const SQLINTEGER length : {SQL_NTS, 12}) {
+        SCOPED_TRACE(length);
+        DBC& dbc = NewHandle();
+        EXPECT_EQ(SQL_SUCCESS, SetAppWcharType(&dbc, IODBC_CP_UCS4));
+        std::vector<uint32_t> catalog = {'d', 'b', '1', 0};
+        if (length != SQL_NTS) {
+            catalog.insert(catalog.begin() + 3, 'x');
+        }
+        EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetConnectAttr(&dbc, SQL_ATTR_CURRENT_CATALOG, catalog.data(), length));
+        std::vector<uint32_t> in(CONN_STR.begin(), CONN_STR.end());
+        in.push_back(0);
+        base_catalog.clear();
+        EXPECT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, reinterpret_cast<SQLTCHAR*>(in.data()), SQL_NTS,
+                                                    nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+        EXPECT_EQ(std::vector<uint32_t>({'d', 'b', '1'}), base_catalog);
+    }
 }
 #endif
