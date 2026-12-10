@@ -113,14 +113,7 @@ void CustomEndpointMonitor::Run() {
                 }
                 filter.endpoint_type = endpoint_info.GetEndpointType();
 
-                // Keyed by the full endpoint, the identifier alone is only unique within a cluster
-                const std::optional<HostFilter> cached_filter = endpoint_cache_.Get(endpoint_);
-                if (cached_filter != filter) {
-                    LOG(INFO) << "Detected change in custom endpoint info for " << endpoint_;
-                    // Published under the endpoint, so connections opened later or after
-                    // the one that created this monitor closes still receive updates
-                    PluginService::SetEndpointHostFilter(endpoint_, filter);
-                    endpoint_cache_.Put(endpoint_, filter);
+                if (PublishHostFilter(endpoint_, filter)) {
                     DecreaseDelay();
                 }
             } else {
@@ -145,6 +138,22 @@ void CustomEndpointMonitor::Run() {
         LOG(ERROR) << "Custom Endpoint Monitor encountered error: " << ex.what();
     }
     is_running_.store(false);
+}
+
+bool CustomEndpointMonitor::PublishHostFilter(const std::string& endpoint, const HostFilter& filter) {
+    // Published on every refresh, not only when the filter changes: the published filter expires once no
+    // connection has read it for a while, for example while no failover selects a host, and an unchanged
+    // filter would not be published again. Published under the endpoint, so connections opened later or
+    // after the one that created this monitor closes still receive it.
+    PluginService::SetEndpointHostFilter(endpoint, filter);
+
+    // Keyed by the full endpoint, the identifier alone is only unique within a cluster
+    if (endpoint_cache_.Get(endpoint) == filter) {
+        return false;
+    }
+    LOG(INFO) << "Detected change in custom endpoint info for " << endpoint;
+    endpoint_cache_.Put(endpoint, filter);
+    return true;
 }
 
 bool CustomEndpointMonitor::HasInfo() {
