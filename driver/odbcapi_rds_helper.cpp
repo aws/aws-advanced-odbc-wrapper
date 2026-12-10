@@ -694,15 +694,26 @@ SQLRETURN RDS_GetConnectAttr(
     if (dbc->wrapped_dbc) {
 #if UNICODE
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-        if (odbc_helper->NeedsConversion() && ValuePtr && BufferLength > 0
-            && OdbcHelper::IsStringConnectAttr(Attribute)) {
-            auto attr_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetConnectAttr>(env->driver_lib_loader, RdsFuncNames::GetConnectAttr,
-                dbc->wrapped_dbc, Attribute, attr_buf.data(), BufferLength, StringLengthPtr
-            );
-            odbc_helper->ConvertDriverOutputToTarget(attr_buf.data(), static_cast<SQLTCHAR*>(ValuePtr), attr_buf.size() * sizeof(SQLTCHAR), static_cast<size_t>(BufferLength));
-            odbc_helper->AdjustByteLength(StringLengthPtr);
-            ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+        if (odbc_helper->NeedsConversion() && BufferLength >= 0 && OdbcHelper::IsStringConnectAttr(Attribute)) {
+            // BufferLength and the length count bytes of the app's characters; the base driver's count its own.
+            const DriverStringResult value = odbc_helper->FetchDriverString(
+                [&](SQLTCHAR* buffer, size_t length, size_t* full_length) {
+                    SQLINTEGER value_length = 0;
+                    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetConnectAttr>(env->driver_lib_loader, RdsFuncNames::GetConnectAttr,
+                        dbc->wrapped_dbc, Attribute, buffer, static_cast<SQLINTEGER>(length), &value_length
+                    );
+                    *full_length = value_length > 0 ? static_cast<size_t>(value_length) : 0;
+                    return res;
+                },
+                ValuePtr, static_cast<size_t>(BufferLength), true, std::numeric_limits<SQLINTEGER>::max());
+            ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, value.res);
+            if (SQL_SUCCEEDED(ret)) {
+                if (StringLengthPtr) {
+                    *StringLengthPtr = static_cast<SQLINTEGER>(value.length);
+                }
+                ret = ReportConversionCut(dbc, ret, value.truncated, "SQLGetConnectAttr - The value",
+                    value.length + odbc_helper->GetTargetByteCount(false, 1), "bytes");
+            }
         } else
 #endif
         {
@@ -848,26 +859,27 @@ SQLRETURN RDS_SQLColAttribute(
     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
 
     // Only a character field is in the base driver's characters; a numeric one goes to NumericAttributePtr.
-    if (odbc_helper->NeedsConversion() && CharacterAttributePtr && BufferLength > 0
-        && OdbcHelper::IsStringColAttribute(FieldIdentifier)) {
-        auto attr_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-        // Asked for even when the app passes no length pointer: it says what the base driver wrote.
-        SQLSMALLINT driver_length = 0;
-        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLColAttribute>(env->driver_lib_loader, RdsFuncNames::ColAttribute,
-            stmt->wrapped_stmt, ColumnNumber, FieldIdentifier, attr_buf.data(), BufferLength, &driver_length, NumericAttributePtr
-        );
-        if (driver_length > 0) {
-            odbc_helper->ConvertDriverOutputToTarget(attr_buf.data(), static_cast<SQLTCHAR*>(CharacterAttributePtr), attr_buf.size() * sizeof(SQLTCHAR), static_cast<size_t>(BufferLength));
-            odbc_helper->AdjustByteLength(&driver_length);
-        } else {
-            // BufferLength counts bytes, and attr_buf can be shorter than the app's buffer.
-            std::memcpy(CharacterAttributePtr, attr_buf.data(),
-                std::min(static_cast<size_t>(BufferLength), attr_buf.size() * sizeof(SQLTCHAR)));
+    if (odbc_helper->NeedsConversion() && BufferLength >= 0 && OdbcHelper::IsStringColAttribute(FieldIdentifier)) {
+        // BufferLength and the length count bytes of the app's characters; the base driver's count its own.
+        const DriverStringResult value = odbc_helper->FetchDriverString(
+            [&](SQLTCHAR* buffer, size_t length, size_t* full_length) {
+                SQLSMALLINT value_length = 0;
+                const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLColAttribute>(env->driver_lib_loader, RdsFuncNames::ColAttribute,
+                    stmt->wrapped_stmt, ColumnNumber, FieldIdentifier, buffer, static_cast<SQLSMALLINT>(length), &value_length, NumericAttributePtr
+                );
+                *full_length = value_length > 0 ? static_cast<size_t>(value_length) : 0;
+                return res;
+            },
+            CharacterAttributePtr, static_cast<size_t>(BufferLength), true, std::numeric_limits<SQLSMALLINT>::max());
+        SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, value.res);
+        if (SQL_SUCCEEDED(ret)) {
+            if (StringLengthPtr) {
+                *StringLengthPtr = static_cast<SQLSMALLINT>(value.length);
+            }
+            ret = ReportConversionCut(stmt, ret, value.truncated, "SQLColAttribute - The value",
+                value.length + odbc_helper->GetTargetByteCount(false, 1), "bytes");
         }
-        if (StringLengthPtr) {
-            *StringLengthPtr = driver_length;
-        }
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return ret;
     }
 #endif
     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLColAttribute>(env->driver_lib_loader, RdsFuncNames::ColAttribute,
@@ -1663,15 +1675,27 @@ SQLRETURN RDS_SQLGetDescField(
 #if UNICODE
     {
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-        if (odbc_helper->NeedsConversion() && ValuePtr && BufferLength > 0
-            && OdbcHelper::IsStringDescField(FieldIdentifier)) {
-            auto field_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDescField>(env->driver_lib_loader, RdsFuncNames::GetDescField,
-                desc->wrapped_desc, RecNumber, FieldIdentifier, field_buf.data(), BufferLength, StringLengthPtr
-            );
-            odbc_helper->ConvertDriverOutputToTarget(field_buf.data(), static_cast<SQLTCHAR*>(ValuePtr), field_buf.size() * sizeof(SQLTCHAR), static_cast<size_t>(BufferLength));
-            odbc_helper->AdjustByteLength(StringLengthPtr);
-            return RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, res);
+        if (odbc_helper->NeedsConversion() && BufferLength >= 0 && OdbcHelper::IsStringDescField(FieldIdentifier)) {
+            // BufferLength and the length count bytes of the app's characters; the base driver's count its own.
+            const DriverStringResult field = odbc_helper->FetchDriverString(
+                [&](SQLTCHAR* buffer, size_t length, size_t* full_length) {
+                    SQLINTEGER field_length = 0;
+                    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDescField>(env->driver_lib_loader, RdsFuncNames::GetDescField,
+                        desc->wrapped_desc, RecNumber, FieldIdentifier, buffer, static_cast<SQLINTEGER>(length), &field_length
+                    );
+                    *full_length = field_length > 0 ? static_cast<size_t>(field_length) : 0;
+                    return res;
+                },
+                ValuePtr, static_cast<size_t>(BufferLength), true, std::numeric_limits<SQLINTEGER>::max());
+            SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, field.res);
+            if (SQL_SUCCEEDED(ret)) {
+                if (StringLengthPtr) {
+                    *StringLengthPtr = static_cast<SQLINTEGER>(field.length);
+                }
+                ret = ReportConversionCut(desc, ret, field.truncated, "SQLGetDescField - The value",
+                    field.length + odbc_helper->GetTargetByteCount(false, 1), "bytes");
+            }
+            return ret;
         }
     }
 #endif
@@ -1764,6 +1788,34 @@ SQLRETURN RDS_SQLGetDiagField(
     SQLRETURN ret = SQL_SUCCESS;
     SQLULEN len = 0;
 
+#if UNICODE
+    // A string field of the base driver's record, when the app's characters and the base driver's differ in size:
+    // BufferLength and the length count bytes of the app's characters, from the whole string. A cut only the conversion
+    // made returns SQL_SUCCESS_WITH_INFO, with no record (SQLGetDiagField posts none about itself).
+    const auto get_base_string_field = [&](const OdbcHelper& odbc_helper, SQLHANDLE wrapped_handle) {
+        const DriverStringResult field = odbc_helper.FetchDriverString(
+            [&](SQLTCHAR* buffer, size_t length, size_t* full_length) {
+                SQLSMALLINT field_length = 0;
+                const RdsLibResult result = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDiagField>(env->driver_lib_loader, RdsFuncNames::GetDiagField,
+                    HandleType, wrapped_handle, RecNumber, DiagIdentifier, buffer, static_cast<SQLSMALLINT>(length), &field_length
+                );
+                *full_length = field_length > 0 ? static_cast<size_t>(field_length) : 0;
+                return result;
+            },
+            DiagInfoPtr, static_cast<size_t>(BufferLength), true, std::numeric_limits<SQLSMALLINT>::max());
+        RdsLibResult result = field.res;
+        if (SQL_SUCCEEDED(result.fn_result)) {
+            if (StringLengthPtr) {
+                *StringLengthPtr = static_cast<SQLSMALLINT>(field.length);
+            }
+            if (field.truncated) {
+                result.fn_result = SQL_SUCCESS_WITH_INFO;
+            }
+        }
+        return result;
+    };
+#endif
+
     switch (HandleType) {
         case SQL_HANDLE_ENV:
             if (!HasEnvAccess<ENV>(Handle)) {
@@ -1775,18 +1827,9 @@ SQLRETURN RDS_SQLGetDiagField(
                 if (env->wrapped_env) {
 #if UNICODE
                     const auto odbc_helper = RDS_GetOdbcHelper(nullptr, env);
-                    if (odbc_helper && odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
+                    if (odbc_helper && odbc_helper->NeedsConversion() && BufferLength >= 0
                         && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
-                        auto diag_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-                        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDiagField>(env->driver_lib_loader, RdsFuncNames::GetDiagField,
-                            HandleType, env->wrapped_env, RecNumber, DiagIdentifier, diag_buf.data(), BufferLength, StringLengthPtr
-                        );
-                        odbc_helper->ConvertDriverOutputToTarget(
-                            diag_buf.data(),
-                            static_cast<SQLTCHAR*>(DiagInfoPtr),
-                            diag_buf.size() * sizeof(SQLTCHAR),
-                            static_cast<size_t>(BufferLength));
-                        odbc_helper->AdjustByteLength(StringLengthPtr);
+                        res = get_base_string_field(*odbc_helper, env->wrapped_env);
                         ret = RDS_ProcessLibRes(SQL_HANDLE_ENV, env, res);
                     } else
 #endif
@@ -1812,18 +1855,9 @@ SQLRETURN RDS_SQLGetDiagField(
                 if (dbc->wrapped_dbc) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-                    if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
+                    if (odbc_helper->NeedsConversion() && BufferLength >= 0
                         && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
-                        auto diag_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-                        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDiagField>(env->driver_lib_loader, RdsFuncNames::GetDiagField,
-                            HandleType, dbc->wrapped_dbc, RecNumber, DiagIdentifier, diag_buf.data(), BufferLength, StringLengthPtr
-                        );
-                        odbc_helper->ConvertDriverOutputToTarget(
-                            diag_buf.data(),
-                            static_cast<SQLTCHAR*>(DiagInfoPtr),
-                            diag_buf.size() * sizeof(SQLTCHAR),
-                            static_cast<size_t>(BufferLength));
-                        odbc_helper->AdjustByteLength(StringLengthPtr);
+                        res = get_base_string_field(*odbc_helper, dbc->wrapped_dbc);
                         ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
                     } else
 #endif
@@ -1850,18 +1884,9 @@ SQLRETURN RDS_SQLGetDiagField(
                 if (stmt->wrapped_stmt) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-                    if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
+                    if (odbc_helper->NeedsConversion() && BufferLength >= 0
                         && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
-                        auto diag_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-                        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDiagField>(env->driver_lib_loader, RdsFuncNames::GetDiagField,
-                            HandleType, stmt->wrapped_stmt, RecNumber, DiagIdentifier, diag_buf.data(), BufferLength, StringLengthPtr
-                        );
-                        odbc_helper->ConvertDriverOutputToTarget(
-                            diag_buf.data(),
-                            static_cast<SQLTCHAR*>(DiagInfoPtr),
-                            diag_buf.size() * sizeof(SQLTCHAR),
-                            static_cast<size_t>(BufferLength));
-                        odbc_helper->AdjustByteLength(StringLengthPtr);
+                        res = get_base_string_field(*odbc_helper, stmt->wrapped_stmt);
                         ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
                     } else
 #endif
@@ -1890,18 +1915,9 @@ SQLRETURN RDS_SQLGetDiagField(
                 if (desc->wrapped_desc) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
-                    if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
+                    if (odbc_helper->NeedsConversion() && BufferLength >= 0
                         && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
-                        auto diag_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-                        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDiagField>(env->driver_lib_loader, RdsFuncNames::GetDiagField,
-                            HandleType, desc->wrapped_desc, RecNumber, DiagIdentifier, diag_buf.data(), BufferLength, StringLengthPtr
-                        );
-                        odbc_helper->ConvertDriverOutputToTarget(
-                            diag_buf.data(),
-                            static_cast<SQLTCHAR*>(DiagInfoPtr),
-                            diag_buf.size() * sizeof(SQLTCHAR),
-                            static_cast<size_t>(BufferLength));
-                        odbc_helper->AdjustByteLength(StringLengthPtr);
+                        res = get_base_string_field(*odbc_helper, desc->wrapped_desc);
                         ret = RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, res);
                     } else
 #endif
@@ -2397,28 +2413,27 @@ SQLRETURN RDS_SQLGetInfo(
 #if UNICODE
                 const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                 // Only a string is in the base driver's characters; any other value goes straight to the app.
-                if (odbc_helper->NeedsConversion() && InfoValuePtr && BufferLength > 0
-                    && OdbcHelper::IsStringInfoType(InfoType)) {
-                    auto info_buf = odbc_helper->AllocateConversionBuffer(static_cast<size_t>(BufferLength));
-                    SQLSMALLINT driver_length = 0;
-                    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetInfo>(env->driver_lib_loader, RdsFuncNames::GetInfo,
-                        dbc->wrapped_dbc, InfoType, info_buf.data(), BufferLength, &driver_length
-                    );
-                    if (driver_length > 0) {
-                        odbc_helper->ConvertDriverOutputToTarget(
-                            info_buf.data(),
-                            static_cast<SQLTCHAR*>(InfoValuePtr),
-                            info_buf.size() * sizeof(SQLTCHAR),
-                            static_cast<size_t>(BufferLength));
-                        odbc_helper->AdjustByteLength(&driver_length);
-                    } else {
-                        std::memcpy(InfoValuePtr, info_buf.data(),
-                            std::min(static_cast<size_t>(BufferLength), info_buf.size() * sizeof(SQLTCHAR)));
+                if (odbc_helper->NeedsConversion() && OdbcHelper::IsStringInfoType(InfoType)) {
+                    // BufferLength and the length count bytes of the app's characters; the base driver's count its own.
+                    const DriverStringResult info = odbc_helper->FetchDriverString(
+                        [&](SQLTCHAR* buffer, size_t length, size_t* full_length) {
+                            SQLSMALLINT info_length = 0;
+                            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetInfo>(env->driver_lib_loader, RdsFuncNames::GetInfo,
+                                dbc->wrapped_dbc, InfoType, buffer, static_cast<SQLSMALLINT>(length), &info_length
+                            );
+                            *full_length = info_length > 0 ? static_cast<size_t>(info_length) : 0;
+                            return res;
+                        },
+                        InfoValuePtr, static_cast<size_t>(BufferLength), true, std::numeric_limits<SQLSMALLINT>::max());
+                    ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, info.res);
+                    if (SQL_SUCCEEDED(ret)) {
+                        if (StringLengthPtr) {
+                            *StringLengthPtr = static_cast<SQLSMALLINT>(info.length);
+                        }
+                        ret = ReportConversionCut(dbc, ret, info.truncated, "SQLGetInfo - The value",
+                            info.length + odbc_helper->GetTargetByteCount(false, 1), "bytes");
                     }
-                    if (StringLengthPtr) {
-                        *StringLengthPtr = driver_length;
-                    }
-                    return RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+                    return ret;
                 }
 #endif
                 const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetInfo>(env->driver_lib_loader, RdsFuncNames::GetInfo,

@@ -599,19 +599,3 @@ void OdbcHelper::AdjustByteLength(SQLSMALLINT* length_ptr) const {
     }
 #endif
 }
-
-void OdbcHelper::AdjustByteLength(SQLINTEGER* length_ptr) const {
-    #ifdef UNICODE
-        if (length_ptr && *length_ptr > 0) {
-            const bool user_4_byte = GetUse4BytesUserApp();
-            // Expanded, driver 2-byte -> user 4-byte
-            if (user_4_byte && !GetUse4BytesBaseDriver()) {
-                *length_ptr *= 2;
-            }
-            // Shrunk, driver 4-byte -> user 2-byte
-            if (!user_4_byte && GetUse4BytesBaseDriver()) {
-                *length_ptr /= 2;
-            }
-        }
-    #endif
-}
