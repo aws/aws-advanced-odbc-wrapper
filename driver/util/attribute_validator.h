@@ -23,7 +23,9 @@
 namespace AttributeValidator {
     std::unordered_set<std::string> ValidateMap(const std::map<std::string, std::string>& conn_attr);
     bool ShouldKeyBeUnsignedInt(const std::string& key);
+    bool ShouldKeyBePositiveInt(const std::string& key);
     bool IsValueUnsignedInt(const std::string& value);
+    bool IsValuePositiveInt(const std::string& value);
 };
 
 #endif // ATTRIBUTE_VALIDATOR_H_
