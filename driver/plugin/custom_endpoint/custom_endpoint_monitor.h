@@ -39,6 +39,10 @@ protected:
     // For unit testing & mocks. Does not initialize the AWS SDK or start the monitoring thread.
     CustomEndpointMonitor() : is_running_(false), sdk_initialized_(false) {}
 
+    // Publishes the endpoint's host filter to its connections, and returns whether it differs
+    // from the filter of the previous refresh
+    static bool PublishHostFilter(const std::string& endpoint, const HostFilter& filter);
+
 private:
     void IncreaseDelay();
     void DecreaseDelay();
