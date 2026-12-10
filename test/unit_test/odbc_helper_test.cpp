@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -115,3 +118,43 @@ TEST(OdbcHelperTest, Flag_WithoutLoaderIsAlways2Byte) {
 
     EXPECT_FALSE(helper.GetUse4BytesBaseDriver());
 }
+
+#ifdef UNICODE
+// The base driver's string and its terminator go into the app's buffer, and nothing past them: the rest keeps what
+// the app had there. For the same character size on both sides, and a 4-byte app over a 2-byte base driver.
+TEST(OdbcHelperTest, ConvertDriverOutput_WritesOnlyTheString) {
+    ENV env;
+    OdbcHelper helper(LoaderFor("ConvertDriverOutput_WritesOnlyTheString"), &env);
+    constexpr SQLTCHAR NARROW_GUARD = 0x5A5A;
+    constexpr uint32_t WIDE_GUARD = 0x5A5A5A5A;
+    // "ab" as the base driver wrote it, and the zeros after it in the wrapper's buffer
+    std::vector<SQLTCHAR> utf16(16, 0);
+    utf16[0] = 'a';
+    utf16[1] = 'b';
+    std::vector<uint32_t> utf32(16, 0);
+    utf32[0] = 'a';
+    utf32[1] = 'b';
+    std::vector<SQLTCHAR> narrow_expected(16, NARROW_GUARD);
+    std::copy_n(utf16.begin(), 3, narrow_expected.begin());
+    std::vector<uint32_t> wide_expected(16, WIDE_GUARD);
+    std::copy_n(utf32.begin(), 3, wide_expected.begin());
+
+    std::vector<SQLTCHAR> narrow(16, NARROW_GUARD);
+    helper.ConvertDriverOutputToTarget(utf16.data(), narrow.data(), utf16.size() * sizeof(SQLTCHAR),
+        narrow.size() * sizeof(SQLTCHAR));
+    EXPECT_EQ(narrow_expected, narrow);
+
+    env.use_4_bytes_user_app = true;
+    std::vector<uint32_t> wide(16, WIDE_GUARD);
+    helper.ConvertDriverOutputToTarget(utf16.data(), reinterpret_cast<SQLTCHAR*>(wide.data()),
+        utf16.size() * sizeof(SQLTCHAR), wide.size() * sizeof(uint32_t));
+    EXPECT_EQ(wide_expected, wide);
+
+    helper.SetUse4BytesBaseDriver(true);
+    std::vector<uint32_t> same_wide(16, WIDE_GUARD);
+    helper.ConvertDriverOutputToTarget(reinterpret_cast<SQLTCHAR*>(utf32.data()),
+        reinterpret_cast<SQLTCHAR*>(same_wide.data()), utf32.size() * sizeof(uint32_t),
+        same_wide.size() * sizeof(uint32_t));
+    EXPECT_EQ(wide_expected, same_wide);
+}
+#endif
