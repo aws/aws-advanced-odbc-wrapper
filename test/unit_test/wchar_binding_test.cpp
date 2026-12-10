@@ -228,6 +228,32 @@ namespace {
         return WriteBaseString(message, buffer_length, length, false);
     }
 
+    SQLRETURN FakeGetConnectAttr(SQLHDBC /*dbc*/, SQLINTEGER /*attribute*/, SQLPOINTER value, SQLINTEGER buffer_length,
+                                 SQLINTEGER* length) {
+        return WriteBaseString(value, buffer_length, length, true);
+    }
+
+    SQLRETURN FakeGetDescField(SQLHDESC /*desc*/, SQLSMALLINT /*record*/, SQLSMALLINT /*field*/, SQLPOINTER value,
+                               SQLINTEGER buffer_length, SQLINTEGER* length) {
+        return WriteBaseString(value, buffer_length, length, true);
+    }
+
+    SQLRETURN FakeGetInfo(SQLHDBC /*dbc*/, SQLUSMALLINT /*type*/, SQLPOINTER value, SQLSMALLINT buffer_length,
+                          SQLSMALLINT* length) {
+        return WriteBaseString(value, buffer_length, length, true);
+    }
+
+    SQLRETURN FakeGetDiagField(SQLSMALLINT /*type*/, SQLHANDLE /*handle*/, SQLSMALLINT /*record*/,
+                               SQLSMALLINT /*field*/, SQLPOINTER value, SQLSMALLINT buffer_length,
+                               SQLSMALLINT* length) {
+        return WriteBaseString(value, buffer_length, length, true);
+    }
+
+    SQLRETURN FakeColAttribute(SQLHSTMT /*stmt*/, SQLUSMALLINT /*column*/, SQLUSMALLINT /*field*/, SQLPOINTER value,
+                               SQLSMALLINT buffer_length, SQLSMALLINT* length, SQLLEN* /*numeric*/) {
+        return WriteBaseString(value, buffer_length, length, true);
+    }
+
     template <typename Function>
     RdsPlatform::FuncHandle AsFuncHandle(Function* function) {
         return reinterpret_cast<RdsPlatform::FuncHandle>(function);
@@ -252,6 +278,11 @@ namespace {
                 {RdsFuncNames::GetDescRec, AsFuncHandle(&FakeGetDescRec)},
                 {RdsFuncNames::NativeSql, AsFuncHandle(&FakeNativeSql)},
                 {RdsFuncNames::GetDiagRec, AsFuncHandle(&FakeGetDiagRec)},
+                {RdsFuncNames::GetConnectAttr, AsFuncHandle(&FakeGetConnectAttr)},
+                {RdsFuncNames::GetDescField, AsFuncHandle(&FakeGetDescField)},
+                {RdsFuncNames::GetInfo, AsFuncHandle(&FakeGetInfo)},
+                {RdsFuncNames::GetDiagField, AsFuncHandle(&FakeGetDiagField)},
+                {RdsFuncNames::ColAttribute, AsFuncHandle(&FakeColAttribute)},
             };
             const auto found = FUNCTIONS.find(name);
             return found != FUNCTIONS.end() ? found->second : nullptr;
@@ -377,6 +408,46 @@ protected:
                  });
              },
              nullptr},
+        };
+    }
+
+    // BufferLength and the length count bytes.
+    std::vector<StringCall> ValueCalls() {
+        return {
+            {"SQLGetConnectAttr",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return RDS_SQLGetConnectAttr(&dbc_, SQL_ATTR_CURRENT_CATALOG, out, buffer_length, length);
+             },
+             &dbc_.err},
+            {"SQLGetDescField",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return RDS_SQLGetDescField(&desc_, 1, SQL_DESC_NAME, out, buffer_length, length);
+             },
+             &desc_.err},
+            {"SQLGetInfo",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* info_length) {
+                     return RDS_SQLGetInfo(&dbc_, SQL_DBMS_NAME, out, static_cast<SQLSMALLINT>(buffer_length),
+                                           info_length);
+                 });
+             },
+             &dbc_.err},
+            {"SQLGetDiagField",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* field_length) {
+                     return RDS_SQLGetDiagField(SQL_HANDLE_DBC, &dbc_, 1, SQL_DIAG_MESSAGE_TEXT, out,
+                                                static_cast<SQLSMALLINT>(buffer_length), field_length);
+                 });
+             },
+             nullptr},
+            {"SQLColAttribute",
+             [this](SQLPOINTER out, SQLINTEGER buffer_length, SQLINTEGER* length) {
+                 return WithShortLength(length, [&](SQLSMALLINT* attribute_length) {
+                     return RDS_SQLColAttribute(&stmt_, 1, SQL_DESC_NAME, out, static_cast<SQLSMALLINT>(buffer_length),
+                                                attribute_length, nullptr);
+                 });
+             },
+             &stmt_.err},
         };
     }
 
@@ -671,5 +742,22 @@ TEST_F(WcharBindingTest, NameFunctions_TwoByteAppFourByteBase_CountUtf16UnitsAnd
     UseWidths(false, true);
     ExpectString<char16_t>(NameCalls(), false, "a" + EMOJI + "b", 8, "a" + EMOJI + "b", 4, SQL_SUCCESS);
     ExpectString<char16_t>(NameCalls(), false, "a" + EMOJI + "b", 3, "a", 4, SQL_SUCCESS_WITH_INFO);
+}
+
+// The value functions count BufferLength and the length in bytes of the app's characters, 4 for each of a 4-byte app's
+// code points. The base driver got the app's byte count, room for twice its characters, so a value the conversion cut
+// returned SQL_SUCCESS; the length was the base driver's doubled, and without a buffer the base driver's.
+TEST_F(WcharBindingTest, ValueFunctions_FourByteApp_ReportTheCutAndCountCodePoints) {
+    UseWidths(true, false);
+    ExpectString<char32_t>(ValueCalls(), true, "abcdef" + EMOJI, 8, "abcdef" + EMOJI, 7, SQL_SUCCESS);
+    ExpectString<char32_t>(ValueCalls(), true, "abcdef", 4, "abc", 6, SQL_SUCCESS_WITH_INFO);
+}
+
+// A 2-byte app over a 4-byte base driver: the base driver got room for half the app's characters, so a value that fits
+// came back cut, and the length was the base driver's halved. A value only the conversion cuts gets a 01004.
+TEST_F(WcharBindingTest, ValueFunctions_TwoByteAppFourByteBase_GetWhatFitsAndCountUtf16Units) {
+    UseWidths(false, true);
+    ExpectString<char16_t>(ValueCalls(), true, "abc" + EMOJI, 6, "abc" + EMOJI, 5, SQL_SUCCESS);
+    ExpectString<char16_t>(ValueCalls(), true, "abc" + EMOJI, 4, "abc", 5, SQL_SUCCESS_WITH_INFO);
 }
 #endif
