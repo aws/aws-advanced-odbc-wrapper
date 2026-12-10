@@ -33,6 +33,7 @@ public:
     ~CustomEndpointMonitor();
 
     virtual void Run();
+    void MonitorLoop();
     virtual bool HasInfo();
 
 protected:

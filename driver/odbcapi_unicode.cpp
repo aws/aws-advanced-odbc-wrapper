@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "odbcapi.h"
+#include "odbcapi_guard.h"
 #include "odbcapi_rds_helper.h"
 
 #include "util/logger_wrapper.h"
@@ -25,15 +26,17 @@ SQLRETURN SQL_API SQLBrowseConnectW(
     SQLSMALLINT    BufferLength,
     SQLSMALLINT *  StringLength2Ptr)
 {
-    LOG(INFO) << "Entering SQLBrowseConnectW";
-    return RDS_SQLBrowseConnect(
-        ConnectionHandle,
-        InConnectionString,
-        StringLength1,
-        OutConnectionString,
-        BufferLength,
-        StringLength2Ptr
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLBrowseConnectW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLBrowseConnectW";
+        return RDS_SQLBrowseConnect(
+            ConnectionHandle,
+            InConnectionString,
+            StringLength1,
+            OutConnectionString,
+            BufferLength,
+            StringLength2Ptr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLColAttributeW(
@@ -45,16 +48,18 @@ SQLRETURN SQL_API SQLColAttributeW(
     SQLSMALLINT *  StringLengthPtr,
     SQLLEN *       NumericAttributePtr)
 {
-    LOG(INFO) << "Entering SQLColAttributeW";
-    return RDS_SQLColAttribute(
-        StatementHandle,
-        ColumnNumber,
-        FieldIdentifier,
-        CharacterAttributePtr,
-        BufferLength,
-        StringLengthPtr,
-        NumericAttributePtr
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLColAttributeW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLColAttributeW";
+        return RDS_SQLColAttribute(
+            StatementHandle,
+            ColumnNumber,
+            FieldIdentifier,
+            CharacterAttributePtr,
+            BufferLength,
+            StringLengthPtr,
+            NumericAttributePtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLColAttributesW(
@@ -66,16 +71,18 @@ SQLRETURN SQL_API SQLColAttributesW(
     SQLSMALLINT *  StringLengthPtr,
     SQLLEN *       NumericAttributePtr)
 {
-    LOG(INFO) << "Entering SQLColAttributesW";
-    return RDS_SQLColAttribute(
-        StatementHandle,
-        ColumnNumber,
-        FieldIdentifier,
-        CharacterAttributePtr,
-        BufferLength,
-        StringLengthPtr,
-        NumericAttributePtr
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLColAttributesW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLColAttributesW";
+        return RDS_SQLColAttribute(
+            StatementHandle,
+            ColumnNumber,
+            FieldIdentifier,
+            CharacterAttributePtr,
+            BufferLength,
+            StringLengthPtr,
+            NumericAttributePtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLColumnPrivilegesW(
@@ -89,18 +96,20 @@ SQLRETURN SQL_API SQLColumnPrivilegesW(
     SQLWCHAR *     ColumnName,
     SQLSMALLINT    NameLength4)
 {
-    LOG(INFO) << "Entering SQLColumnPrivilegesW";
-    return RDS_SQLColumnPrivileges(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3,
-        ColumnName,
-        NameLength4
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLColumnPrivilegesW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLColumnPrivilegesW";
+        return RDS_SQLColumnPrivileges(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3,
+            ColumnName,
+            NameLength4
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLColumnsW(
@@ -114,18 +123,20 @@ SQLRETURN SQL_API SQLColumnsW(
     SQLWCHAR *     ColumnName,
     SQLSMALLINT    NameLength4)
 {
-    LOG(INFO) << "Entering SQLColumnsW";
-    return RDS_SQLColumns(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3,
-        ColumnName,
-        NameLength4
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLColumnsW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLColumnsW";
+        return RDS_SQLColumns(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3,
+            ColumnName,
+            NameLength4
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLConnectW(
@@ -137,16 +148,18 @@ SQLRETURN SQL_API SQLConnectW(
     SQLWCHAR *     Authentication,
     SQLSMALLINT    NameLength3)
 {
-    LOG(INFO) << "Entering SQLConnectW";
-    return RDS_SQLConnect(
-        ConnectionHandle,
-        ServerName,
-        NameLength1,
-        UserName,
-        NameLength2,
-        Authentication,
-        NameLength3
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLConnectW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLConnectW";
+        return RDS_SQLConnect(
+            ConnectionHandle,
+            ServerName,
+            NameLength1,
+            UserName,
+            NameLength2,
+            Authentication,
+            NameLength3
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLDataSourcesW(
@@ -159,17 +172,19 @@ SQLRETURN SQL_API SQLDataSourcesW(
     SQLSMALLINT    BufferLength2,
     SQLSMALLINT *  NameLength2Ptr)
 {
-    LOG(INFO) << "Entering SQLDataSourcesW";
-    return RDS_SQLDataSources(
-        EnvironmentHandle,
-        Direction,
-        ServerName,
-        BufferLength1,
-        NameLength1Ptr,
-        Description,
-        BufferLength2,
-        NameLength2Ptr
-    );
+    return odbcapi_guard::GuardedCall<ENV>("SQLDataSourcesW", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLDataSourcesW";
+        return RDS_SQLDataSources(
+            EnvironmentHandle,
+            Direction,
+            ServerName,
+            BufferLength1,
+            NameLength1Ptr,
+            Description,
+            BufferLength2,
+            NameLength2Ptr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLDescribeColW(
@@ -183,18 +198,20 @@ SQLRETURN SQL_API SQLDescribeColW(
     SQLSMALLINT *  DecimalDigitsPtr,
     SQLSMALLINT *  NullablePtr)
 {
-    LOG(INFO) << "Entering SQLDescribeColW";
-    return RDS_SQLDescribeCol(
-        StatementHandle,
-        ColumnNumber,
-        ColumnName,
-        BufferLength,
-        NameLengthPtr,
-        DataTypePtr,
-        ColumnSizePtr,
-        DecimalDigitsPtr,
-        NullablePtr
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLDescribeColW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLDescribeColW";
+        return RDS_SQLDescribeCol(
+            StatementHandle,
+            ColumnNumber,
+            ColumnName,
+            BufferLength,
+            NameLengthPtr,
+            DataTypePtr,
+            ColumnSizePtr,
+            DecimalDigitsPtr,
+            NullablePtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLDriverConnectW(
@@ -207,17 +224,19 @@ SQLRETURN SQL_API SQLDriverConnectW(
     SQLSMALLINT *  StringLength2Ptr,
     SQLUSMALLINT   DriverCompletion)
 {
-    LOG(INFO) << "Entering SQLDriverConnectW";
-    return RDS_SQLDriverConnect(
-        ConnectionHandle,
-        WindowHandle,
-        InConnectionString,
-        StringLength1,
-        OutConnectionString,
-        BufferLength,
-        StringLength2Ptr,
-        DriverCompletion
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLDriverConnectW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLDriverConnectW";
+        return RDS_SQLDriverConnect(
+            ConnectionHandle,
+            WindowHandle,
+            InConnectionString,
+            StringLength1,
+            OutConnectionString,
+            BufferLength,
+            StringLength2Ptr,
+            DriverCompletion
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLDriversW(
@@ -230,17 +249,19 @@ SQLRETURN SQL_API SQLDriversW(
     SQLSMALLINT    BufferLength2,
     SQLSMALLINT *  AttributesLengthPtr)
 {
-    LOG(INFO) << "Entering SQLDriversW";
-    return RDS_SQLDrivers(
-        EnvironmentHandle,
-        Direction,
-        DriverDescription,
-        BufferLength1,
-        DescriptionLengthPtr,
-        DriverAttributes,
-        BufferLength2,
-        AttributesLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<ENV>("SQLDriversW", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLDriversW";
+        return RDS_SQLDrivers(
+            EnvironmentHandle,
+            Direction,
+            DriverDescription,
+            BufferLength1,
+            DescriptionLengthPtr,
+            DriverAttributes,
+            BufferLength2,
+            AttributesLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLErrorW(
@@ -253,18 +274,20 @@ SQLRETURN SQL_API SQLErrorW(
     SQLSMALLINT    BufferLength,
     SQLSMALLINT *  TextLengthPtr)
 {
-    LOG(INFO) << "Entering SQLErrorW";
-    return RDS_SQLError(
-        EnvironmentHandle,
-        ConnectionHandle,
-        StatementHandle,
-        SQLState,
-        NativeErrorPtr,
-        MessageText,
-        BufferLength,
-        TextLengthPtr,
-        false
-    );
+    return odbcapi_guard::GuardedCall<ENV>("SQLErrorW", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLErrorW";
+        return RDS_SQLError(
+            EnvironmentHandle,
+            ConnectionHandle,
+            StatementHandle,
+            SQLState,
+            NativeErrorPtr,
+            MessageText,
+            BufferLength,
+            TextLengthPtr,
+            false
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLExecDirectW(
@@ -272,12 +295,14 @@ SQLRETURN SQL_API SQLExecDirectW(
     SQLWCHAR *     StatementText,
     SQLINTEGER     TextLength)
 {
-    LOG(INFO) << "Entering SQLExecDirectW";
-    return RDS_SQLExecDirect(
-        StatementHandle,
-        StatementText,
-        TextLength
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLExecDirectW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLExecDirectW";
+        return RDS_SQLExecDirect(
+            StatementHandle,
+            StatementText,
+            TextLength
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLForeignKeysW(
@@ -295,22 +320,24 @@ SQLRETURN SQL_API SQLForeignKeysW(
     SQLWCHAR *     FKTableName,
     SQLSMALLINT    NameLength6)
 {
-    LOG(INFO) << "Entering SQLForeignKeysW";
-    return RDS_SQLForeignKeys(
-        StatementHandle,
-        PKCatalogName,
-        NameLength1,
-        PKSchemaName,
-        NameLength2,
-        PKTableName,
-        NameLength3,
-        FKCatalogName,
-        NameLength4,
-        FKSchemaName,
-        NameLength5,
-        FKTableName,
-        NameLength6
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLForeignKeysW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLForeignKeysW";
+        return RDS_SQLForeignKeys(
+            StatementHandle,
+            PKCatalogName,
+            NameLength1,
+            PKSchemaName,
+            NameLength2,
+            PKTableName,
+            NameLength3,
+            FKCatalogName,
+            NameLength4,
+            FKSchemaName,
+            NameLength5,
+            FKTableName,
+            NameLength6
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetConnectAttrW(
@@ -320,14 +347,16 @@ SQLRETURN SQL_API SQLGetConnectAttrW(
     SQLINTEGER     BufferLength,
     SQLINTEGER *   StringLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetConnectAttrW";
-    return RDS_GetConnectAttr(
-        ConnectionHandle,
-        Attribute,
-        ValuePtr,
-        BufferLength,
-        StringLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLGetConnectAttrW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetConnectAttrW";
+        return RDS_GetConnectAttr(
+            ConnectionHandle,
+            Attribute,
+            ValuePtr,
+            BufferLength,
+            StringLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetConnectOptionW(
@@ -335,12 +364,14 @@ SQLRETURN SQL_API SQLGetConnectOptionW(
     SQLUSMALLINT   Attribute,
     SQLPOINTER     ValuePtr)
 {
-    LOG(INFO) << "Entering SQLGetConnectOptionW";
-    return RDS_SQLGetConnectOption(
-        ConnectionHandle,
-        Attribute,
-        ValuePtr
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLGetConnectOptionW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetConnectOptionW";
+        return RDS_SQLGetConnectOption(
+            ConnectionHandle,
+            Attribute,
+            ValuePtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetCursorNameW(
@@ -349,13 +380,15 @@ SQLRETURN SQL_API SQLGetCursorNameW(
     SQLSMALLINT    BufferLength,
     SQLSMALLINT *  NameLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetCursorNameW";
-    return RDS_SQLGetCursorName(
-        StatementHandle,
-        CursorName,
-        BufferLength,
-        NameLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLGetCursorNameW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetCursorNameW";
+        return RDS_SQLGetCursorName(
+            StatementHandle,
+            CursorName,
+            BufferLength,
+            NameLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetDescFieldW(
@@ -366,15 +399,17 @@ SQLRETURN SQL_API SQLGetDescFieldW(
     SQLINTEGER     BufferLength,
     SQLINTEGER *   StringLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetDescFieldW";
-    return RDS_SQLGetDescField(
-        DescriptorHandle,
-        RecNumber,
-        FieldIdentifier,
-        ValuePtr,
-        BufferLength,
-        StringLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<DESC>("SQLGetDescFieldW", static_cast<SQLHANDLE>(DescriptorHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetDescFieldW";
+        return RDS_SQLGetDescField(
+            DescriptorHandle,
+            RecNumber,
+            FieldIdentifier,
+            ValuePtr,
+            BufferLength,
+            StringLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetDescRecW(
@@ -390,20 +425,22 @@ SQLRETURN SQL_API SQLGetDescRecW(
     SQLSMALLINT *  ScalePtr,
     SQLSMALLINT *  NullablePtr)
 {
-    LOG(INFO) << "Entering SQLGetDescRecW";
-    return RDS_SQLGetDescRec(
-        DescriptorHandle,
-        RecNumber,
-        Name,
-        BufferLength,
-        StringLengthPtr,
-        TypePtr,
-        SubTypePtr,
-        LengthPtr,
-        PrecisionPtr,
-        ScalePtr,
-        NullablePtr
-    );
+    return odbcapi_guard::GuardedCall<DESC>("SQLGetDescRecW", static_cast<SQLHANDLE>(DescriptorHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetDescRecW";
+        return RDS_SQLGetDescRec(
+            DescriptorHandle,
+            RecNumber,
+            Name,
+            BufferLength,
+            StringLengthPtr,
+            TypePtr,
+            SubTypePtr,
+            LengthPtr,
+            PrecisionPtr,
+            ScalePtr,
+            NullablePtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetDiagFieldW(
@@ -415,16 +452,18 @@ SQLRETURN SQL_API SQLGetDiagFieldW(
     SQLSMALLINT    BufferLength,
     SQLSMALLINT *  StringLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetDiagFieldW";
-    return RDS_SQLGetDiagField(
-        HandleType,
-        Handle,
-        RecNumber,
-        DiagIdentifier,
-        DiagInfoPtr,
-        BufferLength,
-        StringLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<void>("SQLGetDiagFieldW", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetDiagFieldW";
+        return RDS_SQLGetDiagField(
+            HandleType,
+            Handle,
+            RecNumber,
+            DiagIdentifier,
+            DiagInfoPtr,
+            BufferLength,
+            StringLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetDiagRecW(
@@ -437,18 +476,20 @@ SQLRETURN SQL_API SQLGetDiagRecW(
     SQLSMALLINT    BufferLength,
     SQLSMALLINT *  TextLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetDiagRecW";
-    return RDS_SQLGetDiagRec(
-        HandleType,
-        Handle,
-        RecNumber,
-        SQLState,
-        NativeErrorPtr,
-        MessageText,
-        BufferLength,
-        TextLengthPtr,
-        false
-    );
+    return odbcapi_guard::GuardedCall<void>("SQLGetDiagRecW", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetDiagRecW";
+        return RDS_SQLGetDiagRec(
+            HandleType,
+            Handle,
+            RecNumber,
+            SQLState,
+            NativeErrorPtr,
+            MessageText,
+            BufferLength,
+            TextLengthPtr,
+            false
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetInfoW(
@@ -458,14 +499,16 @@ SQLRETURN SQL_API SQLGetInfoW(
     SQLSMALLINT    BufferLength,
     SQLSMALLINT *  StringLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetInfoW";
-    return RDS_SQLGetInfo(
-        ConnectionHandle,
-        InfoType,
-        InfoValuePtr,
-        BufferLength,
-        StringLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLGetInfoW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetInfoW";
+        return RDS_SQLGetInfo(
+            ConnectionHandle,
+            InfoType,
+            InfoValuePtr,
+            BufferLength,
+            StringLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetStmtAttrW(
@@ -475,25 +518,29 @@ SQLRETURN SQL_API SQLGetStmtAttrW(
     SQLINTEGER     BufferLength,
     SQLINTEGER *   StringLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetStmtAttrW";
-    return RDS_SQLGetStmtAttr(
-        StatementHandle,
-        Attribute,
-        ValuePtr,
-        BufferLength,
-        StringLengthPtr
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLGetStmtAttrW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetStmtAttrW";
+        return RDS_SQLGetStmtAttr(
+            StatementHandle,
+            Attribute,
+            ValuePtr,
+            BufferLength,
+            StringLengthPtr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLGetTypeInfoW(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT    DataType)
 {
-    LOG(INFO) << "Entering SQLGetTypeInfoW";
-    return RDS_SQLGetTypeInfo(
-        StatementHandle,
-        DataType
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLGetTypeInfoW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetTypeInfoW";
+        return RDS_SQLGetTypeInfo(
+            StatementHandle,
+            DataType
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLNativeSqlW(
@@ -504,15 +551,17 @@ SQLRETURN SQL_API SQLNativeSqlW(
     SQLINTEGER     BufferLength,
     SQLINTEGER *   TextLength2Ptr)
 {
-    LOG(INFO) << "Entering SQLNativeSqlW";
-    return RDS_SQLNativeSql(
-        ConnectionHandle,
-        InStatementText,
-        TextLength1,
-        OutStatementText,
-        BufferLength,
-        TextLength2Ptr
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLNativeSqlW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLNativeSqlW";
+        return RDS_SQLNativeSql(
+            ConnectionHandle,
+            InStatementText,
+            TextLength1,
+            OutStatementText,
+            BufferLength,
+            TextLength2Ptr
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLPrepareW(
@@ -520,12 +569,14 @@ SQLRETURN SQL_API SQLPrepareW(
     SQLWCHAR *     StatementText,
     SQLINTEGER     TextLength)
 {
-    LOG(INFO) << "Entering SQLPrepareW";
-    return RDS_SQLPrepare(
-        StatementHandle,
-        StatementText,
-        TextLength
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLPrepareW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLPrepareW";
+        return RDS_SQLPrepare(
+            StatementHandle,
+            StatementText,
+            TextLength
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLPrimaryKeysW(
@@ -537,16 +588,18 @@ SQLRETURN SQL_API SQLPrimaryKeysW(
     SQLWCHAR *     TableName,
     SQLSMALLINT    NameLength3)
 {
-    LOG(INFO) << "Entering SQLPrimaryKeysW";
-    return RDS_SQLPrimaryKeys(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLPrimaryKeysW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLPrimaryKeysW";
+        return RDS_SQLPrimaryKeys(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLProcedureColumnsW(
@@ -560,18 +613,20 @@ SQLRETURN SQL_API SQLProcedureColumnsW(
     SQLWCHAR *     ColumnName,
     SQLSMALLINT    NameLength4)
 {
-    LOG(INFO) << "Entering SQLProcedureColumnsW";
-    return RDS_SQLProcedureColumns(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        ProcName,
-        NameLength3,
-        ColumnName,
-        NameLength4
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLProcedureColumnsW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLProcedureColumnsW";
+        return RDS_SQLProcedureColumns(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            ProcName,
+            NameLength3,
+            ColumnName,
+            NameLength4
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLProceduresW(
@@ -583,16 +638,18 @@ SQLRETURN SQL_API SQLProceduresW(
     SQLWCHAR *     ProcName,
     SQLSMALLINT    NameLength3)
 {
-    LOG(INFO) << "Entering SQLProceduresW";
-    return RDS_SQLProcedures(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        ProcName,
-        NameLength3
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLProceduresW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLProceduresW";
+        return RDS_SQLProcedures(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            ProcName,
+            NameLength3
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLSetConnectAttrW(
@@ -601,13 +658,15 @@ SQLRETURN SQL_API SQLSetConnectAttrW(
     SQLPOINTER     ValuePtr,
     SQLINTEGER     StringLength)
 {
-    LOG(INFO) << "Entering SQLSetConnectAttrW";
-    return RDS_SQLSetConnectAttr(
-        ConnectionHandle,
-        Attribute,
-        ValuePtr,
-        StringLength
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLSetConnectAttrW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetConnectAttrW";
+        return RDS_SQLSetConnectAttr(
+            ConnectionHandle,
+            Attribute,
+            ValuePtr,
+            StringLength
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLSetConnectOptionW(
@@ -615,12 +674,14 @@ SQLRETURN SQL_API SQLSetConnectOptionW(
     SQLUSMALLINT   Option,
     SQLULEN        Param)
 {
-    LOG(INFO) << "Entering SQLSetConnectOptionW";
-    return RDS_SQLSetConnectOption(
-        ConnectionHandle,
-        Option,
-        Param
-    );
+    return odbcapi_guard::GuardedCall<DBC>("SQLSetConnectOptionW", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetConnectOptionW";
+        return RDS_SQLSetConnectOption(
+            ConnectionHandle,
+            Option,
+            Param
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLSetCursorNameW(
@@ -628,12 +689,14 @@ SQLRETURN SQL_API SQLSetCursorNameW(
     SQLWCHAR *     CursorName,
     SQLSMALLINT    NameLength)
 {
-    LOG(INFO) << "Entering SQLSetCursorNameW";
-    return RDS_SQLSetCursorName(
-        StatementHandle,
-        CursorName,
-        NameLength
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLSetCursorNameW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetCursorNameW";
+        return RDS_SQLSetCursorName(
+            StatementHandle,
+            CursorName,
+            NameLength
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLSetDescFieldW(
@@ -643,14 +706,16 @@ SQLRETURN SQL_API SQLSetDescFieldW(
     SQLPOINTER     ValuePtr,
     SQLINTEGER     BufferLength)
 {
-    LOG(INFO) << "Entering SQLSetDescFieldW";
-    return RDS_SQLSetDescField(
-        DescriptorHandle,
-        RecNumber,
-        FieldIdentifier,
-        ValuePtr,
-        BufferLength
-    );
+    return odbcapi_guard::GuardedCall<DESC>("SQLSetDescFieldW", static_cast<SQLHANDLE>(DescriptorHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetDescFieldW";
+        return RDS_SQLSetDescField(
+            DescriptorHandle,
+            RecNumber,
+            FieldIdentifier,
+            ValuePtr,
+            BufferLength
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLSetStmtAttrW(
@@ -659,13 +724,15 @@ SQLRETURN SQL_API SQLSetStmtAttrW(
     SQLPOINTER     ValuePtr,
     SQLINTEGER     StringLength)
 {
-    LOG(INFO) << "Entering SQLSetStmtAttrW";
-    return RDS_SQLSetStmtAttr(
-        StatementHandle,
-        Attribute,
-        ValuePtr,
-        StringLength
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLSetStmtAttrW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetStmtAttrW";
+        return RDS_SQLSetStmtAttr(
+            StatementHandle,
+            Attribute,
+            ValuePtr,
+            StringLength
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLSpecialColumnsW(
@@ -680,19 +747,21 @@ SQLRETURN SQL_API SQLSpecialColumnsW(
     SQLUSMALLINT   Scope,
     SQLUSMALLINT   Nullable)
 {
-    LOG(INFO) << "Entering SQLSpecialColumnsW";
-    return RDS_SQLSpecialColumns(
-        StatementHandle,
-        IdentifierType,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3,
-        Scope,
-        Nullable
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLSpecialColumnsW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSpecialColumnsW";
+        return RDS_SQLSpecialColumns(
+            StatementHandle,
+            IdentifierType,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3,
+            Scope,
+            Nullable
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLStatisticsW(
@@ -706,18 +775,20 @@ SQLRETURN SQL_API SQLStatisticsW(
     SQLUSMALLINT   Unique,
     SQLUSMALLINT   Reserved)
 {
-    LOG(INFO) << "Entering SQLStatisticsW";
-    return RDS_SQLStatistics(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3,
-        Unique,
-        Reserved
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLStatisticsW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLStatisticsW";
+        return RDS_SQLStatistics(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3,
+            Unique,
+            Reserved
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLTablePrivilegesW(
@@ -729,16 +800,18 @@ SQLRETURN SQL_API SQLTablePrivilegesW(
     SQLWCHAR *     TableName,
     SQLSMALLINT    NameLength3)
 {
-    LOG(INFO) << "Entering SQLTablePrivilegesW";
-    return RDS_SQLTablePrivileges(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLTablePrivilegesW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLTablePrivilegesW";
+        return RDS_SQLTablePrivileges(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3
+        );
+    });
 }
 
 SQLRETURN SQL_API SQLTablesW(
@@ -752,16 +825,18 @@ SQLRETURN SQL_API SQLTablesW(
     SQLWCHAR *     TableType,
     SQLSMALLINT    NameLength4)
 {
-    LOG(INFO) << "Entering SQLTablesW";
-    return RDS_SQLTables(
-        StatementHandle,
-        CatalogName,
-        NameLength1,
-        SchemaName,
-        NameLength2,
-        TableName,
-        NameLength3,
-        TableType,
-        NameLength4
-    );
+    return odbcapi_guard::GuardedCall<STMT>("SQLTablesW", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLTablesW";
+        return RDS_SQLTables(
+            StatementHandle,
+            CatalogName,
+            NameLength1,
+            SchemaName,
+            NameLength2,
+            TableName,
+            NameLength3,
+            TableType,
+            NameLength4
+        );
+    });
 }

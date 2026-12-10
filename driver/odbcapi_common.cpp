@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "error.h"
+#include "odbcapi_guard.h"
 #include "odbcapi_rds_helper.h"
 #include "plugin/base_plugin.h"
 #include "util/plugin_service.h"
@@ -212,15 +213,19 @@ SQLRETURN SQL_API SQLAllocConnect(
     SQLHENV        EnvironmentHandle,
     SQLHDBC *      ConnectionHandle)
 {
-    LOG(INFO) << "Entering SQLAllocConnect";
-    return RDS_AllocDbc(EnvironmentHandle, ConnectionHandle);
-};
+    return odbcapi_guard::GuardedCall<ENV>("SQLAllocConnect", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLAllocConnect";
+        return RDS_AllocDbc(EnvironmentHandle, ConnectionHandle);
+    });
+}
 
 SQLRETURN SQL_API SQLAllocEnv(
     SQLHENV *      EnvironmentHandle)
 {
-    LOG(INFO) << "Entering SQLAllocEnv";
-    return RDS_AllocEnv(EnvironmentHandle);
+    return odbcapi_guard::GuardedCall<void>("SQLAllocEnv", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLAllocEnv";
+        return RDS_AllocEnv(EnvironmentHandle);
+    });
 }
 
 SQLRETURN SQL_API SQLAllocHandle(
@@ -228,33 +233,37 @@ SQLRETURN SQL_API SQLAllocHandle(
     SQLHANDLE      InputHandle,
     SQLHANDLE *    OutputHandlePtr)
 {
-    LOG(INFO) << "Entering SQLAllocHandle";
-    SQLRETURN ret = SQL_ERROR;
-    switch (HandleType) {
-        case SQL_HANDLE_ENV:
-            ret = RDS_AllocEnv(OutputHandlePtr);
-            break;
-        case SQL_HANDLE_DBC:
-            ret = RDS_AllocDbc(InputHandle, OutputHandlePtr);
-            break;
-        case SQL_HANDLE_STMT:
-            ret = RDS_AllocStmt(InputHandle, OutputHandlePtr);
-            break;
-        case SQL_HANDLE_DESC:
-            ret = RDS_AllocDesc(InputHandle, OutputHandlePtr);
-            break;
-        default:
-            ret = SQL_INVALID_HANDLE;
-    }
-    return ret;
+    return odbcapi_guard::GuardedCall<void>("SQLAllocHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLAllocHandle";
+        SQLRETURN ret = SQL_ERROR;
+        switch (HandleType) {
+            case SQL_HANDLE_ENV:
+                ret = RDS_AllocEnv(OutputHandlePtr);
+                break;
+            case SQL_HANDLE_DBC:
+                ret = RDS_AllocDbc(InputHandle, OutputHandlePtr);
+                break;
+            case SQL_HANDLE_STMT:
+                ret = RDS_AllocStmt(InputHandle, OutputHandlePtr);
+                break;
+            case SQL_HANDLE_DESC:
+                ret = RDS_AllocDesc(InputHandle, OutputHandlePtr);
+                break;
+            default:
+                ret = SQL_INVALID_HANDLE;
+        }
+        return ret;
+    });
 }
 
 SQLRETURN SQL_API SQLAllocStmt(
     SQLHDBC        ConnectionHandle,
     SQLHSTMT *     StatementHandle)
 {
-    LOG(INFO) << "Entering SQLAllocStmt";
-    return RDS_AllocStmt(ConnectionHandle, StatementHandle);
+    return odbcapi_guard::GuardedCall<DBC>("SQLAllocStmt", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLAllocStmt";
+        return RDS_AllocStmt(ConnectionHandle, StatementHandle);
+    });
 }
 
 SQLRETURN SQL_API SQLBindCol(
@@ -265,64 +274,66 @@ SQLRETURN SQL_API SQLBindCol(
     SQLLEN         BufferLength,
     SQLLEN *       StrLen_or_IndPtr)
 {
-    LOG(INFO) << "Entering SQLBindCol";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
-
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-
-    #if UNICODE && !defined(_WIN32)
-    {
-        const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
-        const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
-
-        std::vector<BoundColBuffer>& bindings = stmt->bound_col_buffers;
-        if (TargetValuePtr == nullptr) {
-            // Unbind single column
-            bindings.erase(
-                std::remove_if(bindings.begin(), bindings.end(),
-                    [ColumnNumber](const BoundColBuffer &b) { return b.column_number == ColumnNumber; }),
-                bindings.end());
-        } else if ((use_4_base || use_4_app) && TargetType == SQL_C_TCHAR && BufferLength > 0) {
-            bindings.erase(
-                std::remove_if(bindings.begin(), bindings.end(),
-                    [ColumnNumber](const BoundColBuffer &b) { return b.column_number == ColumnNumber; }),
-                bindings.end());
-
-            const size_t local_buf_size = use_4_base
-                ? static_cast<size_t>(BufferLength) * 2
-                : static_cast<size_t>(BufferLength);
-
-            BoundColBuffer new_buffer;
-            new_buffer.column_number = ColumnNumber;
-            new_buffer.app_ptr = TargetValuePtr;
-            new_buffer.app_buf_len = BufferLength;
-            new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
-            new_buffer.local_buf.resize(local_buf_size, 0);
-            bindings.push_back(std::move(new_buffer));
-
-            BoundColBuffer& ref = bindings.back();
-            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindCol>(env->driver_lib_loader, RdsFuncNames::BindCol,
-                stmt->wrapped_stmt, ColumnNumber, TargetType, ref.local_buf.data(),
-                BufferLength, ref.local_str_len.get()
-            );
-            return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    return odbcapi_guard::GuardedCall<STMT>("SQLBindCol", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLBindCol";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
         }
-    }
-    #endif
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindCol>(env->driver_lib_loader, RdsFuncNames::BindCol,
-        stmt->wrapped_stmt, ColumnNumber, TargetType, TargetValuePtr, BufferLength, StrLen_or_IndPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+
+        #if UNICODE && !defined(_WIN32)
+        {
+            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+            const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
+
+            std::vector<BoundColBuffer>& bindings = stmt->bound_col_buffers;
+            if (TargetValuePtr == nullptr) {
+                // Unbind single column
+                bindings.erase(
+                    std::remove_if(bindings.begin(), bindings.end(),
+                        [ColumnNumber](const BoundColBuffer &b) { return b.column_number == ColumnNumber; }),
+                    bindings.end());
+            } else if ((use_4_base || use_4_app) && TargetType == SQL_C_TCHAR && BufferLength > 0) {
+                bindings.erase(
+                    std::remove_if(bindings.begin(), bindings.end(),
+                        [ColumnNumber](const BoundColBuffer &b) { return b.column_number == ColumnNumber; }),
+                    bindings.end());
+
+                const size_t local_buf_size = use_4_base
+                    ? static_cast<size_t>(BufferLength) * 2
+                    : static_cast<size_t>(BufferLength);
+
+                BoundColBuffer new_buffer;
+                new_buffer.column_number = ColumnNumber;
+                new_buffer.app_ptr = TargetValuePtr;
+                new_buffer.app_buf_len = BufferLength;
+                new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
+                new_buffer.local_buf.resize(local_buf_size, 0);
+                bindings.push_back(std::move(new_buffer));
+
+                BoundColBuffer& ref = bindings.back();
+                const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindCol>(env->driver_lib_loader, RdsFuncNames::BindCol,
+                    stmt->wrapped_stmt, ColumnNumber, TargetType, ref.local_buf.data(),
+                    BufferLength, ref.local_str_len.get()
+                );
+                return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+            }
+        }
+        #endif
+
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindCol>(env->driver_lib_loader, RdsFuncNames::BindCol,
+            stmt->wrapped_stmt, ColumnNumber, TargetType, TargetValuePtr, BufferLength, StrLen_or_IndPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLBindParameter(
@@ -337,260 +348,270 @@ SQLRETURN SQL_API SQLBindParameter(
     SQLLEN         BufferLength,
     SQLLEN *       StrLen_or_IndPtr)
 {
-    LOG(INFO) << "Entering SQLBindParameter";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLBindParameter", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLBindParameter";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
 
-    #if UNICODE && !defined(_WIN32)
-    {
-        const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
-        const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
+        #if UNICODE && !defined(_WIN32)
+        {
+            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+            const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
 
-        std::vector<BoundParamBuffer>& bindings = stmt->bound_param_buffers;
-        if ((use_4_base || use_4_app) && ValueType == SQL_C_TCHAR) {
-            bindings.erase(
-                std::remove_if(bindings.begin(), bindings.end(),
-                    [ParameterNumber](const BoundParamBuffer& b) { return b.param_number == ParameterNumber; }),
-                bindings.end());
+            std::vector<BoundParamBuffer>& bindings = stmt->bound_param_buffers;
+            if ((use_4_base || use_4_app) && ValueType == SQL_C_TCHAR) {
+                bindings.erase(
+                    std::remove_if(bindings.begin(), bindings.end(),
+                        [ParameterNumber](const BoundParamBuffer& b) { return b.param_number == ParameterNumber; }),
+                    bindings.end());
 
-            // Data to be handled at execute runtime
-            const bool is_data_at_exec = (StrLen_or_IndPtr != nullptr) &&
-                (
-                    *StrLen_or_IndPtr == SQL_DATA_AT_EXEC
-                    || *StrLen_or_IndPtr <= SQL_LEN_DATA_AT_EXEC(0)
-                );
+                // Data to be handled at execute runtime
+                const bool is_data_at_exec = (StrLen_or_IndPtr != nullptr) &&
+                    (
+                        *StrLen_or_IndPtr == SQL_DATA_AT_EXEC
+                        || *StrLen_or_IndPtr <= SQL_LEN_DATA_AT_EXEC(0)
+                    );
 
-            BoundParamBuffer new_buffer;
-            new_buffer.param_number = ParameterNumber;
-            new_buffer.input_output_type = InputOutputType;
-            new_buffer.value_type = ValueType;
-            new_buffer.param_type = ParameterType;
-            new_buffer.column_size = ColumnSize;
-            new_buffer.decimal_digits = DecimalDigits;
-            new_buffer.app_ptr = ParameterValuePtr;
-            new_buffer.app_buf_len = BufferLength;
-            new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
+                BoundParamBuffer new_buffer;
+                new_buffer.param_number = ParameterNumber;
+                new_buffer.input_output_type = InputOutputType;
+                new_buffer.value_type = ValueType;
+                new_buffer.param_type = ParameterType;
+                new_buffer.column_size = ColumnSize;
+                new_buffer.decimal_digits = DecimalDigits;
+                new_buffer.app_ptr = ParameterValuePtr;
+                new_buffer.app_buf_len = BufferLength;
+                new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
 
-            // Get explicit user length or get length of app_data
-            const SQLLEN app_ind = new_buffer.app_str_len_ptr ? *new_buffer.app_str_len_ptr : 0;
-            size_t char_count = 0;
-            if (app_ind == SQL_NTS) {
-                char_count = UShortStrlen(reinterpret_cast<const uint16_t*>(new_buffer.app_ptr), use_4_app);
-            } else {
-                char_count = static_cast<size_t>(app_ind);
-                // app_ind is byte count, divide by app's SQLWCHAR size
-                char_count = use_4_app
-                    ? char_count / 4
-                    : char_count / 2;
-            }
-            const size_t str_len_bytes = use_4_base
-                ? char_count * 4
-                : char_count * 2;
+                // Get explicit user length or get length of app_data
+                const SQLLEN app_ind = new_buffer.app_str_len_ptr ? *new_buffer.app_str_len_ptr : 0;
+                size_t char_count = 0;
+                if (app_ind == SQL_NTS) {
+                    char_count = UShortStrlen(reinterpret_cast<const uint16_t*>(new_buffer.app_ptr), use_4_app);
+                } else {
+                    char_count = static_cast<size_t>(app_ind);
+                    // app_ind is byte count, divide by app's SQLWCHAR size
+                    char_count = use_4_app
+                        ? char_count / 4
+                        : char_count / 2;
+                }
+                const size_t str_len_bytes = use_4_base
+                    ? char_count * 4
+                    : char_count * 2;
 
-            if (ParameterValuePtr != nullptr && BufferLength > 0 && !is_data_at_exec) {
-                // Create a buffer if the input size was set
-                const size_t local_buf_size = use_4_base
-                    ? static_cast<size_t>(BufferLength) * 2
-                    : static_cast<size_t>(BufferLength);
-                new_buffer.local_buf.resize(1 + local_buf_size, 0);
-                *new_buffer.local_str_len = static_cast<SQLLEN>(str_len_bytes);
-            } else if (!is_data_at_exec) {
-                // Pass null data to underlying if user did not pass data at exec
+                if (ParameterValuePtr != nullptr && BufferLength > 0 && !is_data_at_exec) {
+                    // Create a buffer if the input size was set
+                    const size_t local_buf_size = use_4_base
+                        ? static_cast<size_t>(BufferLength) * 2
+                        : static_cast<size_t>(BufferLength);
+                    new_buffer.local_buf.resize(1 + local_buf_size, 0);
+                    *new_buffer.local_str_len = static_cast<SQLLEN>(str_len_bytes);
+                } else if (!is_data_at_exec) {
+                    // Pass null data to underlying if user did not pass data at exec
+                    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(
+                        env->driver_lib_loader, RdsFuncNames::BindParameter, stmt->wrapped_stmt,
+                        ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize,
+                        DecimalDigits, ParameterValuePtr, BufferLength, StrLen_or_IndPtr
+                    );
+                    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+                }
+
+                bindings.push_back(std::move(new_buffer));
+                BoundParamBuffer& ref = bindings.back(); // Get stored reference instead of local stack reference
+
+                // If data_at_exec, pass original pointer
+                // so the driver can return token location properly
+                SQLPOINTER bind_ptr = is_data_at_exec
+                    ? ParameterValuePtr
+                    : ref.local_buf.data();
+                const SQLLEN bind_len = is_data_at_exec
+                    ? BufferLength
+                    : static_cast<SQLLEN>(ref.local_buf.size() * sizeof(SQLTCHAR));
+                SQLLEN* bind_itr = is_data_at_exec
+                    ? StrLen_or_IndPtr
+                    : ref.local_str_len.get();
+
                 const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(
                     env->driver_lib_loader, RdsFuncNames::BindParameter, stmt->wrapped_stmt,
                     ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize,
-                    DecimalDigits, ParameterValuePtr, BufferLength, StrLen_or_IndPtr
+                    DecimalDigits, bind_ptr, bind_len, bind_itr
                 );
                 return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
             }
-
-            bindings.push_back(std::move(new_buffer));
-            BoundParamBuffer& ref = bindings.back(); // Get stored reference instead of local stack reference
-
-            // If data_at_exec, pass original pointer
-            // so the driver can return token location properly
-            SQLPOINTER bind_ptr = is_data_at_exec
-                ? ParameterValuePtr
-                : ref.local_buf.data();
-            const SQLLEN bind_len = is_data_at_exec
-                ? BufferLength
-                : static_cast<SQLLEN>(ref.local_buf.size() * sizeof(SQLTCHAR));
-            SQLLEN* bind_itr = is_data_at_exec
-                ? StrLen_or_IndPtr
-                : ref.local_str_len.get();
-
-            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(
-                env->driver_lib_loader, RdsFuncNames::BindParameter, stmt->wrapped_stmt,
-                ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize,
-                DecimalDigits, bind_ptr, bind_len, bind_itr
-            );
-            return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
         }
-    }
-    #endif
+        #endif
 
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(env->driver_lib_loader, RdsFuncNames::BindParameter,
-        stmt->wrapped_stmt, ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize, DecimalDigits, ParameterValuePtr, BufferLength, StrLen_or_IndPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(env->driver_lib_loader, RdsFuncNames::BindParameter,
+            stmt->wrapped_stmt, ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize, DecimalDigits, ParameterValuePtr, BufferLength, StrLen_or_IndPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLBulkOperations(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT    Operation)
 {
-    LOG(INFO) << "Entering SQLBulkOperations";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLBulkOperations", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLBulkOperations";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBulkOperations>(env->driver_lib_loader, RdsFuncNames::BulkOperations,
-        stmt->wrapped_stmt, Operation
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBulkOperations>(env->driver_lib_loader, RdsFuncNames::BulkOperations,
+            stmt->wrapped_stmt, Operation
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLCancel(
     SQLHSTMT       StatementHandle)
 {
-    LOG(INFO) << "Entering SQLCancel";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLCancel", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLCancel";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
-        stmt->wrapped_stmt
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
+            stmt->wrapped_stmt
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLCancelHandle(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle)
 {
-    LOG(INFO) << "Entering SQLCancelHandle";
-    DESC* desc;
-    STMT* stmt;
-    DBC* dbc;
-    ENV* env;
-    RdsLibResult res;
-    SQLRETURN ret = SQL_ERROR;
-    switch (HandleType) {
-        case SQL_HANDLE_STMT:
-            if (!HasEnvAccess<STMT>(Handle)) {
-                return SQL_INVALID_HANDLE;
-            }
-            {
-                stmt = static_cast<STMT*>(Handle);
-                dbc = stmt->dbc;
-                env = dbc->env;
-
-                const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-
-                if (!HasWrappedHandle(stmt)) {
+    return odbcapi_guard::GuardedCall<void>("SQLCancelHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLCancelHandle";
+        DESC* desc;
+        STMT* stmt;
+        DBC* dbc;
+        ENV* env;
+        RdsLibResult res;
+        SQLRETURN ret = SQL_ERROR;
+        switch (HandleType) {
+            case SQL_HANDLE_STMT:
+                if (!HasEnvAccess<STMT>(Handle)) {
                     return SQL_INVALID_HANDLE;
                 }
-                res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
-                    stmt->wrapped_stmt
-                );
-                ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-            }
-            break;
-        case SQL_HANDLE_ENV:
-        {
-            if (!HasEnvAccess<ENV>(Handle)) {
-                return SQL_INVALID_HANDLE;
-            }
-            env = static_cast<ENV*>(Handle);
-            const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
-            LOG(ERROR) << "Unsupported SQL API - SQLCancelHandle ENV";
-            ClearError(env);
-            env->err = std::make_unique<ErrInfo>("SQLCancelHandle ENV - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
-            RDS_NOT_IMPLEMENTED;
-        }
-        case SQL_HANDLE_DBC:
-        {
-            if (!HasEnvAccess<DBC>(Handle)) {
-                return SQL_INVALID_HANDLE;
-            }
-            dbc = static_cast<DBC*>(Handle);
-            const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-            LOG(ERROR) << "Unsupported SQL API - SQLCancelHandle DBC";
-            ClearError(dbc);
-            dbc->err = std::make_unique<ErrInfo>("SQLCancelHandle DBC - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
-            RDS_NOT_IMPLEMENTED;
-        }
-        case SQL_HANDLE_DESC:
-        {
-            if (!HasEnvAccess<DESC>(Handle)) {
-                return SQL_INVALID_HANDLE;
-            }
-            desc = static_cast<DESC*>(Handle);
-            const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
-            LOG(ERROR) << "Unsupported SQL API - SQLCancelHandle DESC";
-            ClearError(desc);
-            desc->err = std::make_unique<ErrInfo>("SQLCancelHandle DESC - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
-            RDS_NOT_IMPLEMENTED;
-        }
-        default:
-            // TODO - Set Error
-            ret = SQL_INVALID_HANDLE;
-            break;
-    }
+                {
+                    stmt = static_cast<STMT*>(Handle);
+                    dbc = stmt->dbc;
+                    env = dbc->env;
 
-    return ret;
+                    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+
+                    if (!HasWrappedHandle(stmt)) {
+                        return SQL_INVALID_HANDLE;
+                    }
+                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
+                        stmt->wrapped_stmt
+                    );
+                    ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+                }
+                break;
+            case SQL_HANDLE_ENV:
+            {
+                if (!HasEnvAccess<ENV>(Handle)) {
+                    return SQL_INVALID_HANDLE;
+                }
+                env = static_cast<ENV*>(Handle);
+                const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+                LOG(ERROR) << "Unsupported SQL API - SQLCancelHandle ENV";
+                ClearError(env);
+                env->err = std::make_unique<ErrInfo>("SQLCancelHandle ENV - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+                RDS_NOT_IMPLEMENTED;
+            }
+            case SQL_HANDLE_DBC:
+            {
+                if (!HasEnvAccess<DBC>(Handle)) {
+                    return SQL_INVALID_HANDLE;
+                }
+                dbc = static_cast<DBC*>(Handle);
+                const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+                LOG(ERROR) << "Unsupported SQL API - SQLCancelHandle DBC";
+                ClearError(dbc);
+                dbc->err = std::make_unique<ErrInfo>("SQLCancelHandle DBC - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+                RDS_NOT_IMPLEMENTED;
+            }
+            case SQL_HANDLE_DESC:
+            {
+                if (!HasEnvAccess<DESC>(Handle)) {
+                    return SQL_INVALID_HANDLE;
+                }
+                desc = static_cast<DESC*>(Handle);
+                const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+                LOG(ERROR) << "Unsupported SQL API - SQLCancelHandle DESC";
+                ClearError(desc);
+                desc->err = std::make_unique<ErrInfo>("SQLCancelHandle DESC - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+                RDS_NOT_IMPLEMENTED;
+            }
+            default:
+                // TODO - Set Error
+                ret = SQL_INVALID_HANDLE;
+                break;
+        }
+
+        return ret;
+    });
 }
 
 SQLRETURN SQL_API SQLCloseCursor(
     SQLHSTMT       StatementHandle)
 {
-    LOG(INFO) << "Entering SQLCloseCursor";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
-    SQLRETURN ret = SQL_SUCCESS;
+    return odbcapi_guard::GuardedCall<STMT>("SQLCloseCursor", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLCloseCursor";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
+        SQLRETURN ret = SQL_SUCCESS;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (stmt->wrapped_stmt) {
-        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCloseCursor>(env->driver_lib_loader, RdsFuncNames::CloseCursor,
-            stmt->wrapped_stmt
-        );
-        ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-    }
+        if (stmt->wrapped_stmt) {
+            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCloseCursor>(env->driver_lib_loader, RdsFuncNames::CloseCursor,
+                stmt->wrapped_stmt
+            );
+            ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        }
 
-    return ret;
+        return ret;
+    });
 }
 
 // TODO Maybe - Impl SQLCompleteAsync
@@ -600,76 +621,80 @@ SQLRETURN SQL_API SQLCompleteAsync(
     SQLHANDLE     Handle,
     RETCODE *     AsyncRetCodePtr)
 {
-    LOG(INFO) << "Entering SQLCompleteAsync";
-    switch (HandleType) {
-        case SQL_HANDLE_DBC:
-        {
-            if (!HasEnvAccess<DBC>(Handle)) {
-                return SQL_INVALID_HANDLE;
+    return odbcapi_guard::GuardedCall<void>("SQLCompleteAsync", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLCompleteAsync";
+        switch (HandleType) {
+            case SQL_HANDLE_DBC:
+            {
+                if (!HasEnvAccess<DBC>(Handle)) {
+                    return SQL_INVALID_HANDLE;
+                }
+                DBC* dbc = static_cast<DBC*>(Handle);
+                const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+                LOG(ERROR) << "Unsupported SQL API - SQLCompleteAsync DBC";
+                ClearError(dbc);
+                dbc->err = std::make_unique<ErrInfo>("SQLCompleteAsync DBC - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+                break;
             }
-            DBC* dbc = static_cast<DBC*>(Handle);
-            const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-            LOG(ERROR) << "Unsupported SQL API - SQLCompleteAsync DBC";
-            ClearError(dbc);
-            dbc->err = std::make_unique<ErrInfo>("SQLCompleteAsync DBC - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
-            break;
-        }
 
-        case SQL_HANDLE_STMT:
-        {
-            if (!HasEnvAccess<STMT>(Handle)) {
-                return SQL_INVALID_HANDLE;
+            case SQL_HANDLE_STMT:
+            {
+                if (!HasEnvAccess<STMT>(Handle)) {
+                    return SQL_INVALID_HANDLE;
+                }
+                STMT* stmt = static_cast<STMT*>(Handle);
+                const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+                LOG(ERROR) << "Unsupported SQL API - SQLCompleteAsync STMT";
+                ClearError(stmt);
+                stmt->err = std::make_unique<ErrInfo>("SQLCompleteAsync STMT - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+                break;
             }
-            STMT* stmt = static_cast<STMT*>(Handle);
-            const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-            LOG(ERROR) << "Unsupported SQL API - SQLCompleteAsync STMT";
-            ClearError(stmt);
-            stmt->err = std::make_unique<ErrInfo>("SQLCompleteAsync STMT - API Unsupported", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
-            break;
+            default:
+                return SQL_INVALID_HANDLE;
         }
-        default:
-            return SQL_INVALID_HANDLE;
-    }
-    RDS_NOT_IMPLEMENTED;
+        RDS_NOT_IMPLEMENTED;
+    });
 }
 
 SQLRETURN SQL_API SQLCopyDesc(
     SQLHDESC       SourceDescHandle,
     SQLHDESC       TargetDescHandle)
 {
-    LOG(INFO) << "Entering SQLCopyDesc";
-    if (!HasEnvAccess<DESC>(SourceDescHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    DESC* src_desc = static_cast<DESC*>(SourceDescHandle);
-    if (!HasWrappedHandle(src_desc)) {
-        return SQL_INVALID_HANDLE;
-    }
+    return odbcapi_guard::GuardedCall<DESC>("SQLCopyDesc", static_cast<SQLHANDLE>(SourceDescHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLCopyDesc";
+        if (!HasEnvAccess<DESC>(SourceDescHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        DESC* src_desc = static_cast<DESC*>(SourceDescHandle);
+        if (!HasWrappedHandle(src_desc)) {
+            return SQL_INVALID_HANDLE;
+        }
 
-    // The target must be an already-allocated application descriptor.
-    DESC* dst_desc = static_cast<DESC*>(TargetDescHandle);
-    if (!HasWrappedHandle(dst_desc)) {
-        return SQL_INVALID_HANDLE;
-    }
-    DBC* src_dbc = src_desc->dbc;
-    const ENV* src_env = src_dbc->env;
+        // The target must be an already-allocated application descriptor.
+        DESC* dst_desc = static_cast<DESC*>(TargetDescHandle);
+        if (!HasWrappedHandle(dst_desc)) {
+            return SQL_INVALID_HANDLE;
+        }
+        DBC* src_dbc = src_desc->dbc;
+        const ENV* src_env = src_dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard_src(src_desc->lock);
-    const std::lock_guard<std::recursive_mutex> lock_guard_dst(dst_desc->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard_src(src_desc->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard_dst(dst_desc->lock);
 
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCopyDesc>(src_env->driver_lib_loader, RdsFuncNames::CopyDesc,
-        src_desc->wrapped_desc, dst_desc->wrapped_desc
-    );
-    const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_DESC, dst_desc, res);
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCopyDesc>(src_env->driver_lib_loader, RdsFuncNames::CopyDesc,
+            src_desc->wrapped_desc, dst_desc->wrapped_desc
+        );
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_DESC, dst_desc, res);
 
-    // Move to use new DBC
-    if (dst_desc->dbc) {
-        dst_desc->dbc->desc_list.remove(dst_desc);
-    }
-    src_dbc->desc_list.emplace_back(dst_desc);
-    dst_desc->dbc = src_desc->dbc;
+        // Move to use new DBC
+        if (dst_desc->dbc) {
+            dst_desc->dbc->desc_list.remove(dst_desc);
+        }
+        src_dbc->desc_list.emplace_back(dst_desc);
+        dst_desc->dbc = src_desc->dbc;
 
-    return ret;
+        return ret;
+    });
 }
 
 SQLRETURN SQL_API SQLDescribeParam(
@@ -680,69 +705,73 @@ SQLRETURN SQL_API SQLDescribeParam(
     SQLSMALLINT * DecimalDigitsPtr,
     SQLSMALLINT * NullablePtr)
 {
-    LOG(INFO) << "Entering SQLDescribeParam";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLDescribeParam", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLDescribeParam";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDescribeParam>(env->driver_lib_loader, RdsFuncNames::DescribeParam,
-        stmt->wrapped_stmt, ParameterNumber, DataTypePtr, ParameterSizePtr, DecimalDigitsPtr, NullablePtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDescribeParam>(env->driver_lib_loader, RdsFuncNames::DescribeParam,
+            stmt->wrapped_stmt, ParameterNumber, DataTypePtr, ParameterSizePtr, DecimalDigitsPtr, NullablePtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLDisconnect(
     SQLHDBC        ConnectionHandle)
 {
-    LOG(INFO) << "Entering SQLDisconnect";
-    SQLRETURN ret = SQL_ERROR;
-    if (!HasEnvAccess<DBC>(ConnectionHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    DBC* dbc = static_cast<DBC*>(ConnectionHandle);
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<DBC>("SQLDisconnect", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLDisconnect";
+        SQLRETURN ret = SQL_ERROR;
+        if (!HasEnvAccess<DBC>(ConnectionHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        DBC* dbc = static_cast<DBC*>(ConnectionHandle);
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-    ClearError(dbc);
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        ClearError(dbc);
 
-    // Cleanup tracked statements
-    const std::list<STMT*> stmt_list = dbc->stmt_list;
-    for (STMT* stmt : stmt_list) {
-        RDS_FreeStmt(stmt, SQL_DROP);
-    }
-    dbc->stmt_list.clear();
+        // Cleanup tracked statements
+        const std::list<STMT*> stmt_list = dbc->stmt_list;
+        for (STMT* stmt : stmt_list) {
+            RDS_FreeStmt(stmt, SQL_DROP);
+        }
+        dbc->stmt_list.clear();
 
-    // Clean up plugin internal connections before disconnecting main handle
-    if (dbc->plugin_head) {
-        dbc->plugin_head->ReleaseResources();
-    }
+        // Clean up plugin internal connections before disconnecting main handle
+        if (dbc->plugin_head) {
+            dbc->plugin_head->ReleaseResources();
+        }
 
-    // Break circular reference: PluginService -> HostListProvider -> Monitor -> PluginService
-    // This ensures the topology monitor is stopped and cleaned up before the DBC is freed.
-    if (dbc->plugin_service) {
-        dbc->plugin_service->ReleaseHostListProvider();
-    }
+        // Break circular reference: PluginService -> HostListProvider -> Monitor -> PluginService
+        // This ensures the topology monitor is stopped and cleaned up before the DBC is freed.
+        if (dbc->plugin_service) {
+            dbc->plugin_service->ReleaseHostListProvider();
+        }
 
-    if (!HasWrappedHandle(dbc)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(env->driver_lib_loader, RdsFuncNames::Disconnect,
-        dbc->wrapped_dbc
-    );
-    ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
-    if (SQL_SUCCEEDED(ret)) {
-        dbc->conn_status = CONN_NOT_CONNECTED;
-    }
-    return ret;
+        if (!HasWrappedHandle(dbc)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(env->driver_lib_loader, RdsFuncNames::Disconnect,
+            dbc->wrapped_dbc
+        );
+        ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+        if (SQL_SUCCEEDED(ret)) {
+            dbc->conn_status = CONN_NOT_CONNECTED;
+        }
+        return ret;
+    });
 }
 
 SQLRETURN SQL_API SQLEndTran(
@@ -750,43 +779,47 @@ SQLRETURN SQL_API SQLEndTran(
     SQLHANDLE      Handle,
     SQLSMALLINT    CompletionType)
 {
-    LOG(INFO) << "Entering SQLEndTran";
-    return RDS_SQLEndTran(HandleType, Handle, CompletionType);
+    return odbcapi_guard::GuardedCall<void>("SQLEndTran", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLEndTran";
+        return RDS_SQLEndTran(HandleType, Handle, CompletionType);
+    });
 }
 
 SQLRETURN SQL_API SQLExecute(
     SQLHSTMT       StatementHandle)
 {
-    LOG(INFO) << "Entering SQLExecute";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    DBC* dbc = stmt->dbc;
+    return odbcapi_guard::GuardedCall<STMT>("SQLExecute", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLExecute";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        DBC* dbc = stmt->dbc;
 
-    // Lock DBC to prevent connection swap race condition
-    const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc->lock);
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        // Lock DBC to prevent connection swap race condition
+        const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    SQLRETURN rc = SQL_ERROR;
-    if (dbc->plugin_head) {
-        #if UNICODE && !defined(_WIN32)
-            ConvertBoundParamBuffersBeforeExecute(stmt);
-        #endif
-        rc = dbc->plugin_head->Execute(StatementHandle);
-    } else {
-        LOG(ERROR) << "Cannot execute without an open connection";
-        stmt->err = std::make_unique<ErrInfo>("SQLExecute - Connection not open", ERR_CONNECTION_NOT_OPEN);
-    }
+        SQLRETURN rc = SQL_ERROR;
+        if (dbc->plugin_head) {
+            #if UNICODE && !defined(_WIN32)
+                ConvertBoundParamBuffersBeforeExecute(stmt);
+            #endif
+            rc = dbc->plugin_head->Execute(StatementHandle);
+        } else {
+            LOG(ERROR) << "Cannot execute without an open connection";
+            stmt->err = std::make_unique<ErrInfo>("SQLExecute - Connection not open", ERR_CONNECTION_NOT_OPEN);
+        }
 
-#if UNICODE && !defined(_WIN32)
-    if (SQL_SUCCEEDED(rc)) {
-        ConvertBoundParamBuffersAfterExecute(stmt);
-    }
-#endif
+    #if UNICODE && !defined(_WIN32)
+        if (SQL_SUCCEEDED(rc)) {
+            ConvertBoundParamBuffersAfterExecute(stmt);
+        }
+    #endif
 
-    return rc;
+        return rc;
+    });
 }
 
 SQLRETURN SQL_API SQLExtendedFetch(
@@ -796,61 +829,65 @@ SQLRETURN SQL_API SQLExtendedFetch(
     SQLULEN *      RowCountPtr,
     SQLUSMALLINT * RowStatusArray)
 {
-    LOG(INFO) << "Entering SQLExtendedFetch";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLExtendedFetch", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLExtendedFetch";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLExtendedFetch>(env->driver_lib_loader, RdsFuncNames::ExtendedFetch,
-        stmt->wrapped_stmt, FetchOrientation, FetchOffset, RowCountPtr, RowStatusArray
-    );
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLExtendedFetch>(env->driver_lib_loader, RdsFuncNames::ExtendedFetch,
+            stmt->wrapped_stmt, FetchOrientation, FetchOffset, RowCountPtr, RowStatusArray
+        );
 
-#if UNICODE && !defined(_WIN32)
-    if (SQL_SUCCEEDED(res.fn_result)) {
-        ConvertBoundColBuffersAfterFetch(stmt);
-    }
-#endif
+    #if UNICODE && !defined(_WIN32)
+        if (SQL_SUCCEEDED(res.fn_result)) {
+            ConvertBoundColBuffersAfterFetch(stmt);
+        }
+    #endif
 
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLFetch(
     SQLHSTMT        StatementHandle)
 {
-    LOG(INFO) << "Entering SQLFetch";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLFetch", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLFetch";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFetch>(env->driver_lib_loader, RdsFuncNames::Fetch,
-        stmt->wrapped_stmt
-    );
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFetch>(env->driver_lib_loader, RdsFuncNames::Fetch,
+            stmt->wrapped_stmt
+        );
 
-#if UNICODE && !defined(_WIN32)
-    if (SQL_SUCCEEDED(res.fn_result)) {
-        ConvertBoundColBuffersAfterFetch(stmt);
-    }
-#endif
+    #if UNICODE && !defined(_WIN32)
+        if (SQL_SUCCEEDED(res.fn_result)) {
+            ConvertBoundColBuffersAfterFetch(stmt);
+        }
+    #endif
 
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLFetchScroll(
@@ -858,79 +895,89 @@ SQLRETURN SQL_API SQLFetchScroll(
     SQLSMALLINT    FetchOrientation,
     SQLLEN         FetchOffset)
 {
-    LOG(INFO) << "Entering SQLFetchScroll";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLFetchScroll", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLFetchScroll";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFetchScroll>(env->driver_lib_loader, RdsFuncNames::FetchScroll,
-        stmt->wrapped_stmt, FetchOrientation, FetchOffset
-    );
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFetchScroll>(env->driver_lib_loader, RdsFuncNames::FetchScroll,
+            stmt->wrapped_stmt, FetchOrientation, FetchOffset
+        );
 
-#if UNICODE && !defined(_WIN32)
-    if (SQL_SUCCEEDED(res.fn_result)) {
-        ConvertBoundColBuffersAfterFetch(stmt);
-    }
-#endif
+    #if UNICODE && !defined(_WIN32)
+        if (SQL_SUCCEEDED(res.fn_result)) {
+            ConvertBoundColBuffersAfterFetch(stmt);
+        }
+    #endif
 
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLFreeConnect(
     SQLHDBC        ConnectionHandle)
 {
-    LOG(INFO) << "Entering SQLFreeConnect";
-    return RDS_FreeConnect(ConnectionHandle);
+    return odbcapi_guard::GuardedCall<DBC>("SQLFreeConnect", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLFreeConnect";
+        return RDS_FreeConnect(ConnectionHandle);
+    });
 }
 
 SQLRETURN SQL_API SQLFreeEnv(
     SQLHENV        EnvironmentHandle)
 {
-    LOG(INFO) << "Entering SQLFreeEnv";
-    return RDS_FreeEnv(EnvironmentHandle);
+    return odbcapi_guard::GuardedCall<ENV>("SQLFreeEnv", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLFreeEnv";
+        return RDS_FreeEnv(EnvironmentHandle);
+    });
 }
 
 SQLRETURN SQL_API SQLFreeHandle(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle)
 {
-    LOG(INFO) << "Entering SQLFreeHandle";
-    SQLRETURN ret = SQL_ERROR;
-    switch (HandleType) {
-        case SQL_HANDLE_DBC:
-            ret = RDS_FreeConnect(Handle);
-            break;
-        case SQL_HANDLE_DESC:
-            ret = RDS_FreeDesc(Handle);
-            break;
-        case SQL_HANDLE_ENV:
-            ret = RDS_FreeEnv(Handle);
-            break;
-        case SQL_HANDLE_STMT:
-            ret = RDS_FreeStmt(Handle, SQL_DROP);
-            break;
-        default:
-            ret = SQL_ERROR;
-    }
+    return odbcapi_guard::GuardedCall<void>("SQLFreeHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLFreeHandle";
+        SQLRETURN ret = SQL_ERROR;
+        switch (HandleType) {
+            case SQL_HANDLE_DBC:
+                ret = RDS_FreeConnect(Handle);
+                break;
+            case SQL_HANDLE_DESC:
+                ret = RDS_FreeDesc(Handle);
+                break;
+            case SQL_HANDLE_ENV:
+                ret = RDS_FreeEnv(Handle);
+                break;
+            case SQL_HANDLE_STMT:
+                ret = RDS_FreeStmt(Handle, SQL_DROP);
+                break;
+            default:
+                ret = SQL_ERROR;
+        }
 
-    return ret;
+        return ret;
+    });
 }
 
 SQLRETURN SQL_API SQLFreeStmt(
     SQLHSTMT       StatementHandle,
     SQLUSMALLINT   Option)
 {
-    LOG(INFO) << "Entering SQLFreeStmt";
-    return RDS_FreeStmt(StatementHandle, Option);
+    return odbcapi_guard::GuardedCall<STMT>("SQLFreeStmt", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLFreeStmt";
+        return RDS_FreeStmt(StatementHandle, Option);
+    });
 }
 
 SQLRETURN SQL_API SQLGetData(
@@ -941,63 +988,65 @@ SQLRETURN SQL_API SQLGetData(
     SQLLEN        BufferLength,
     SQLLEN *      StrLen_or_IndPtr)
 {
-    LOG(INFO) << "Entering SQLGetData";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLGetData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetData";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
 
-#if UNICODE
-    RdsLibResult res;
-    const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
-    const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+    #if UNICODE
+        RdsLibResult res;
+        const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
+        const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
 
-    if ((use_4_app || use_4_base) && TargetType == SQL_C_TCHAR) {
-        std::vector<SQLTCHAR> buffer(static_cast<size_t>(BufferLength) * 2, 0);
+        if ((use_4_app || use_4_base) && TargetType == SQL_C_TCHAR) {
+            std::vector<SQLTCHAR> buffer(static_cast<size_t>(BufferLength) * 2, 0);
 
-        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetData>(env->driver_lib_loader, RdsFuncNames::GetData,
-            stmt->wrapped_stmt, Col_or_Param_Num, TargetType, buffer.data(), BufferLength, StrLen_or_IndPtr
-        );
+            res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetData>(env->driver_lib_loader, RdsFuncNames::GetData,
+                stmt->wrapped_stmt, Col_or_Param_Num, TargetType, buffer.data(), BufferLength, StrLen_or_IndPtr
+            );
 
-        if (SQL_SUCCEEDED(res.fn_result) && StrLen_or_IndPtr && *StrLen_or_IndPtr != SQL_NULL_DATA) {
-            SQLTCHAR* dst = reinterpret_cast<SQLTCHAR*>(TargetValuePtr);
+            if (SQL_SUCCEEDED(res.fn_result) && StrLen_or_IndPtr && *StrLen_or_IndPtr != SQL_NULL_DATA) {
+                SQLTCHAR* dst = reinterpret_cast<SQLTCHAR*>(TargetValuePtr);
 
-            if (use_4_base) {
-                Convert4To2ByteString(true, buffer.data(), nullptr, buffer.size());
-            }
+                if (use_4_base) {
+                    Convert4To2ByteString(true, buffer.data(), nullptr, buffer.size());
+                }
 
-            const size_t src_len = UShortStrlen(reinterpret_cast<const uint16_t*>(buffer.data()));
-            const size_t dst_len = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
-            if (dst && dst_len > 0) {
-                if (use_4_app) {
-                    ConvertUTF16ToUTF32(buffer.data(), dst, src_len, dst_len);
-                } else {
-                    const size_t copy_len = src_len < dst_len ? src_len : dst_len - 1;
-                    std::memcpy(dst, buffer.data(), copy_len * sizeof(SQLTCHAR));
-                    dst[copy_len] = 0;
+                const size_t src_len = UShortStrlen(reinterpret_cast<const uint16_t*>(buffer.data()));
+                const size_t dst_len = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
+                if (dst && dst_len > 0) {
+                    if (use_4_app) {
+                        ConvertUTF16ToUTF32(buffer.data(), dst, src_len, dst_len);
+                    } else {
+                        const size_t copy_len = src_len < dst_len ? src_len : dst_len - 1;
+                        std::memcpy(dst, buffer.data(), copy_len * sizeof(SQLTCHAR));
+                        dst[copy_len] = 0;
+                    }
                 }
             }
+        } else {
+            res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetData>(env->driver_lib_loader, RdsFuncNames::GetData,
+                stmt->wrapped_stmt, Col_or_Param_Num, TargetType, TargetValuePtr, BufferLength, StrLen_or_IndPtr
+            );
         }
-    } else {
-        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetData>(env->driver_lib_loader, RdsFuncNames::GetData,
+    #else
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetData>(env->driver_lib_loader, RdsFuncNames::GetData,
             stmt->wrapped_stmt, Col_or_Param_Num, TargetType, TargetValuePtr, BufferLength, StrLen_or_IndPtr
         );
-    }
-#else
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetData>(env->driver_lib_loader, RdsFuncNames::GetData,
-        stmt->wrapped_stmt, Col_or_Param_Num, TargetType, TargetValuePtr, BufferLength, StrLen_or_IndPtr
-    );
-#endif
+    #endif
 
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLGetEnvAttr(
@@ -1007,29 +1056,31 @@ SQLRETURN SQL_API SQLGetEnvAttr(
     SQLINTEGER     BufferLength,
     SQLINTEGER *   StringLengthPtr)
 {
-    LOG(INFO) << "Entering SQLGetEnvAttr";
-    if (!HasEnvAccess<ENV>(EnvironmentHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    ENV* env = static_cast<ENV*>(EnvironmentHandle);
-
-    const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
-
-    if (env->attr_map.contains(Attribute)) {
-        const std::pair<SQLPOINTER, SQLINTEGER> value_pair = env->attr_map.at(Attribute);
-        if (value_pair.second == sizeof(SQLSMALLINT)) {
-            *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLUSMALLINT>(reinterpret_cast<uintptr_t>(value_pair.first));
-        } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
-            *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
-        } else {
-            snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength), "%s", static_cast<char*>(value_pair.first));
-            if (value_pair.second >= BufferLength) {
-                return SQL_SUCCESS_WITH_INFO;
-            }
+    return odbcapi_guard::GuardedCall<ENV>("SQLGetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetEnvAttr";
+        if (!HasEnvAccess<ENV>(EnvironmentHandle)) {
+            return SQL_INVALID_HANDLE;
         }
-        return SQL_SUCCESS;
-    }
-    return SQL_ERROR;
+        ENV* env = static_cast<ENV*>(EnvironmentHandle);
+
+        const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+
+        if (env->attr_map.contains(Attribute)) {
+            const std::pair<SQLPOINTER, SQLINTEGER> value_pair = env->attr_map.at(Attribute);
+            if (value_pair.second == sizeof(SQLSMALLINT)) {
+                *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLUSMALLINT>(reinterpret_cast<uintptr_t>(value_pair.first));
+            } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
+                *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
+            } else {
+                snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength), "%s", static_cast<char*>(value_pair.first));
+                if (value_pair.second >= BufferLength) {
+                    return SQL_SUCCESS_WITH_INFO;
+                }
+            }
+            return SQL_SUCCESS;
+        }
+        return SQL_ERROR;
+    });
 }
 
 /*
@@ -1042,33 +1093,35 @@ SQLRETURN SQL_API SQLGetFunctions(
     SQLUSMALLINT   FunctionId,
     SQLUSMALLINT * SupportedPtr)
 {
-    LOG(INFO) << "Entering SQLGetFunctions";
-    DBC* dbc = static_cast<DBC*>(ConnectionHandle);
-    SQLRETURN ret = SQL_ERROR;
+    return odbcapi_guard::GuardedCall<DBC>("SQLGetFunctions", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetFunctions";
+        DBC* dbc = static_cast<DBC*>(ConnectionHandle);
+        SQLRETURN ret = SQL_ERROR;
 
-    if (dbc == nullptr) {
-        return SQL_INVALID_HANDLE;
-    }
+        if (dbc == nullptr) {
+            return SQL_INVALID_HANDLE;
+        }
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-    ClearError(dbc);
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        ClearError(dbc);
 
-    // Query underlying driver if connection is established
-    if (dbc->wrapped_dbc) {
-        const ENV* env = dbc->env;
-        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetFunctions>(env->driver_lib_loader, RdsFuncNames::GetFunctions,
-            dbc->wrapped_dbc, FunctionId, SupportedPtr
-        );
-        ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
-    } else {
-        // TODO - THIS IS HARDCODED
-        // Will need to keep track of a map of the current implemented functions
-        // as ODBC adds/removes functions in the future
-        *SupportedPtr = SQL_TRUE;
-        ret = SQL_SUCCESS;
-    }
+        // Query underlying driver if connection is established
+        if (dbc->wrapped_dbc) {
+            const ENV* env = dbc->env;
+            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetFunctions>(env->driver_lib_loader, RdsFuncNames::GetFunctions,
+                dbc->wrapped_dbc, FunctionId, SupportedPtr
+            );
+            ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+        } else {
+            // TODO - THIS IS HARDCODED
+            // Will need to keep track of a map of the current implemented functions
+            // as ODBC adds/removes functions in the future
+            *SupportedPtr = SQL_TRUE;
+            ret = SQL_SUCCESS;
+        }
 
-    return ret;
+        return ret;
+    });
 }
 
 SQLRETURN SQL_API SQLGetStmtOption(
@@ -1076,137 +1129,147 @@ SQLRETURN SQL_API SQLGetStmtOption(
     SQLUSMALLINT   Attribute,
     SQLPOINTER     ValuePtr)
 {
-    LOG(INFO) << "Entering SQLGetStmtOption";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLGetStmtOption", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLGetStmtOption";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetStmtOption>(env->driver_lib_loader, RdsFuncNames::GetStmtOption,
-        stmt->wrapped_stmt, Attribute, ValuePtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetStmtOption>(env->driver_lib_loader, RdsFuncNames::GetStmtOption,
+            stmt->wrapped_stmt, Attribute, ValuePtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLMoreResults(
     SQLHSTMT       StatementHandle)
 {
-    LOG(INFO) << "Entering SQLMoreResults";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLMoreResults", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLMoreResults";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLMoreResults>(env->driver_lib_loader, RdsFuncNames::MoreResults,
-        stmt->wrapped_stmt
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLMoreResults>(env->driver_lib_loader, RdsFuncNames::MoreResults,
+            stmt->wrapped_stmt
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLNumParams(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT *  ParameterCountPtr)
 {
-    LOG(INFO) << "Entering SQLNumParams";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLNumParams", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLNumParams";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLNumParams>(env->driver_lib_loader, RdsFuncNames::NumParams,
-        stmt->wrapped_stmt, ParameterCountPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLNumParams>(env->driver_lib_loader, RdsFuncNames::NumParams,
+            stmt->wrapped_stmt, ParameterCountPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLNumResultCols(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT *  ColumnCountPtr)
 {
-    LOG(INFO) << "Entering SQLNumResultCols";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLNumResultCols", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLNumResultCols";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLNumResultCols>(env->driver_lib_loader, RdsFuncNames::NumResultCols,
-        stmt->wrapped_stmt, ColumnCountPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLNumResultCols>(env->driver_lib_loader, RdsFuncNames::NumResultCols,
+            stmt->wrapped_stmt, ColumnCountPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLParamData(
     SQLHSTMT       StatementHandle,
     SQLPOINTER *   ValuePtrPtr)
 {
-    LOG(INFO) << "Entering SQLParamData";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLParamData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLParamData";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
 
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLParamData>(env->driver_lib_loader, RdsFuncNames::ParamData,
-        stmt->wrapped_stmt, ValuePtrPtr
-    );
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLParamData>(env->driver_lib_loader, RdsFuncNames::ParamData,
+            stmt->wrapped_stmt, ValuePtrPtr
+        );
 
-#if UNICODE && !defined(_WIN32)
-    stmt->put_data_char_conversion = false;
-    if (res.fn_result == SQL_NEED_DATA && ValuePtrPtr && *ValuePtrPtr) {
-        const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
-        const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
+    #if UNICODE && !defined(_WIN32)
+        stmt->put_data_char_conversion = false;
+        if (res.fn_result == SQL_NEED_DATA && ValuePtrPtr && *ValuePtrPtr) {
+            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+            const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
 
-        if (use_4_base || use_4_app) {
-            // Check if this parameter was bound as SQL_C_TCHAR
-            for (const auto& p : stmt->bound_param_buffers) {
-                if (p.app_ptr == *ValuePtrPtr && p.value_type == SQL_C_TCHAR) {
-                    stmt->put_data_char_conversion = true;
-                    break;
+            if (use_4_base || use_4_app) {
+                // Check if this parameter was bound as SQL_C_TCHAR
+                for (const auto& p : stmt->bound_param_buffers) {
+                    if (p.app_ptr == *ValuePtrPtr && p.value_type == SQL_C_TCHAR) {
+                        stmt->put_data_char_conversion = true;
+                        break;
+                    }
                 }
             }
         }
-    }
-#endif
+    #endif
 
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLParamOptions(
@@ -1214,23 +1277,25 @@ SQLRETURN SQL_API SQLParamOptions(
     SQLULEN        Crow,
     SQLULEN *      FetchOffsetPtr)
 {
-    LOG(INFO) << "Entering SQLParamOptions";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLParamOptions", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLParamOptions";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLParamOptions>(env->driver_lib_loader, RdsFuncNames::ParamOptions,
-        stmt->wrapped_stmt, Crow, FetchOffsetPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLParamOptions>(env->driver_lib_loader, RdsFuncNames::ParamOptions,
+            stmt->wrapped_stmt, Crow, FetchOffsetPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLPutData(
@@ -1238,81 +1303,85 @@ SQLRETURN SQL_API SQLPutData(
     SQLPOINTER     DataPtr,
     SQLLEN         StrLen_or_Ind)
 {
-    LOG(INFO) << "Entering SQLPutData";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLPutData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLPutData";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-
-#if UNICODE && !defined(_WIN32)
-    if (stmt->put_data_char_conversion && DataPtr != nullptr && StrLen_or_Ind != SQL_NULL_DATA && StrLen_or_Ind != 0) {
-        const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
-        const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
-
-        const SQLTCHAR* app_data = static_cast<const SQLTCHAR*>(DataPtr);
-
-        // StrLen_or_Ind is a byte count, GetLenOfSqltcharArray expects characters.
-        const SQLLEN char_len = StrLen_or_Ind > 0
-            ? StrLen_or_Ind / static_cast<SQLLEN>(use_4_app ? sizeof(SQLTCHAR) * 2 : sizeof(SQLTCHAR))
-            : StrLen_or_Ind;
-        const size_t src_len = GetLenOfSqltcharArray(const_cast<SQLTCHAR*>(app_data), char_len, use_4_app);
-        const size_t local_buf_size = use_4_base ? (src_len + 1) * 2 : src_len + 1;
-        std::vector<SQLTCHAR> local_buf(local_buf_size, 0);
-
-        if (use_4_app) {
-            Convert4To2ByteString(true, const_cast<SQLTCHAR*>(app_data), local_buf.data(), src_len + 1);
-        } else {
-            std::memcpy(local_buf.data(), app_data, src_len * sizeof(SQLTCHAR));
-            local_buf[src_len] = 0;
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
         }
 
-        if (use_4_base) {
-            const size_t utf16_len = UShortStrlen(reinterpret_cast<const uint16_t*>(local_buf.data()));
-            ExpandUTF16ToUTF32InPlace(local_buf.data(), utf16_len, local_buf.size());
-        }
+    #if UNICODE && !defined(_WIN32)
+        if (stmt->put_data_char_conversion && DataPtr != nullptr && StrLen_or_Ind != SQL_NULL_DATA && StrLen_or_Ind != 0) {
+            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+            const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
 
-        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLPutData>(
-            env->driver_lib_loader, RdsFuncNames::PutData, stmt->wrapped_stmt, local_buf.data(), SQL_NTS);
+            const SQLTCHAR* app_data = static_cast<const SQLTCHAR*>(DataPtr);
+
+            // StrLen_or_Ind is a byte count, GetLenOfSqltcharArray expects characters.
+            const SQLLEN char_len = StrLen_or_Ind > 0
+                ? StrLen_or_Ind / static_cast<SQLLEN>(use_4_app ? sizeof(SQLTCHAR) * 2 : sizeof(SQLTCHAR))
+                : StrLen_or_Ind;
+            const size_t src_len = GetLenOfSqltcharArray(const_cast<SQLTCHAR*>(app_data), char_len, use_4_app);
+            const size_t local_buf_size = use_4_base ? (src_len + 1) * 2 : src_len + 1;
+            std::vector<SQLTCHAR> local_buf(local_buf_size, 0);
+
+            if (use_4_app) {
+                Convert4To2ByteString(true, const_cast<SQLTCHAR*>(app_data), local_buf.data(), src_len + 1);
+            } else {
+                std::memcpy(local_buf.data(), app_data, src_len * sizeof(SQLTCHAR));
+                local_buf[src_len] = 0;
+            }
+
+            if (use_4_base) {
+                const size_t utf16_len = UShortStrlen(reinterpret_cast<const uint16_t*>(local_buf.data()));
+                ExpandUTF16ToUTF32InPlace(local_buf.data(), utf16_len, local_buf.size());
+            }
+
+            const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLPutData>(
+                env->driver_lib_loader, RdsFuncNames::PutData, stmt->wrapped_stmt, local_buf.data(), SQL_NTS);
+            return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        }
+    #endif
+
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLPutData>(env->driver_lib_loader, RdsFuncNames::PutData,
+            stmt->wrapped_stmt, DataPtr, StrLen_or_Ind
+        );
         return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-    }
-#endif
-
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLPutData>(env->driver_lib_loader, RdsFuncNames::PutData,
-        stmt->wrapped_stmt, DataPtr, StrLen_or_Ind
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLRowCount(
     SQLHSTMT       StatementHandle,
     SQLLEN *       RowCountPtr)
 {
-    LOG(INFO) << "Entering SQLRowCount";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLRowCount", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLRowCount";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLRowCount>(env->driver_lib_loader, RdsFuncNames::RowCount,
-        stmt->wrapped_stmt, RowCountPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLRowCount>(env->driver_lib_loader, RdsFuncNames::RowCount,
+            stmt->wrapped_stmt, RowCountPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLSetDescRec(
@@ -1327,23 +1396,25 @@ SQLRETURN SQL_API SQLSetDescRec(
     SQLLEN *      StringLengthPtr,
     SQLLEN *      IndicatorPtr)
 {
-    LOG(INFO) << "Entering SQLSetDescRec";
-    if (!HasEnvAccess<DESC>(DescriptorHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    DESC* desc = static_cast<DESC*>(DescriptorHandle);
-    const DBC* dbc = desc->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<DESC>("SQLSetDescRec", static_cast<SQLHANDLE>(DescriptorHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetDescRec";
+        if (!HasEnvAccess<DESC>(DescriptorHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        DESC* desc = static_cast<DESC*>(DescriptorHandle);
+        const DBC* dbc = desc->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
 
-    if (!HasWrappedHandle(desc)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetDescRec>(env->driver_lib_loader, RdsFuncNames::SetDescRec,
-        desc->wrapped_desc, RecNumber, Type, SubType, Length, Precision, Scale, DataPtr, StringLengthPtr, IndicatorPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, res);
+        if (!HasWrappedHandle(desc)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetDescRec>(env->driver_lib_loader, RdsFuncNames::SetDescRec,
+            desc->wrapped_desc, RecNumber, Type, SubType, Length, Precision, Scale, DataPtr, StringLengthPtr, IndicatorPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_DESC, desc, res);
+    });
 }
 
 SQLRETURN SQL_API SQLSetEnvAttr(
@@ -1352,8 +1423,10 @@ SQLRETURN SQL_API SQLSetEnvAttr(
     SQLPOINTER     ValuePtr,
     SQLINTEGER     StringLength)
 {
-    LOG(INFO) << "Entering SQLSetEnvAttr";
-    return RDS_SQLSetEnvAttr(EnvironmentHandle, Attribute, ValuePtr, StringLength);
+    return odbcapi_guard::GuardedCall<ENV>("SQLSetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetEnvAttr";
+        return RDS_SQLSetEnvAttr(EnvironmentHandle, Attribute, ValuePtr, StringLength);
+    });
 }
 
 SQLRETURN SQL_API SQLSetParam(
@@ -1366,24 +1439,26 @@ SQLRETURN SQL_API SQLSetParam(
     SQLPOINTER     ParameterValuePtr,
     SQLLEN *       StrLen_or_IndPtr)
 {
-    LOG(INFO) << "Entering SQLSetParam";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLSetParam", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetParam";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetParam>(env->driver_lib_loader, RdsFuncNames::SetParam,
-        stmt->wrapped_stmt, ParameterNumber, ValueType, ParameterType, ColumnSize, DecimalDigits, ParameterValuePtr, StrLen_or_IndPtr
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetParam>(env->driver_lib_loader, RdsFuncNames::SetParam,
+            stmt->wrapped_stmt, ParameterNumber, ValueType, ParameterType, ColumnSize, DecimalDigits, ParameterValuePtr, StrLen_or_IndPtr
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLSetPos(
@@ -1392,24 +1467,26 @@ SQLRETURN SQL_API SQLSetPos(
     SQLUSMALLINT   Operation,
     SQLUSMALLINT   LockType)
 {
-    LOG(INFO) << "Entering SQLSetPos";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLSetPos", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetPos";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-    ClearError(stmt);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        ClearError(stmt);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetPos>(env->driver_lib_loader, RdsFuncNames::SetPos,
-        stmt->wrapped_stmt, RowNumber, Operation, LockType
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetPos>(env->driver_lib_loader, RdsFuncNames::SetPos,
+            stmt->wrapped_stmt, RowNumber, Operation, LockType
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLSetScrollOptions(
@@ -1418,23 +1495,25 @@ SQLRETURN SQL_API SQLSetScrollOptions(
     SQLLEN         KeysetSize,
     SQLUSMALLINT   RowsetSize)
 {
-    LOG(INFO) << "Entering SQLSetScrollOptions";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLSetScrollOptions", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetScrollOptions";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetScrollOptions>(env->driver_lib_loader, RdsFuncNames::SetScrollOptions,
-        stmt->wrapped_stmt, Concurrency, KeysetSize, RowsetSize
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetScrollOptions>(env->driver_lib_loader, RdsFuncNames::SetScrollOptions,
+            stmt->wrapped_stmt, Concurrency, KeysetSize, RowsetSize
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLSetStmtOption(
@@ -1442,23 +1521,25 @@ SQLRETURN SQL_API SQLSetStmtOption(
     SQLUSMALLINT   Option,
     SQLULEN        Param)
 {
-    LOG(INFO) << "Entering SQLSetStmtOption";
-    if (!HasEnvAccess<STMT>(StatementHandle)) {
-        return SQL_INVALID_HANDLE;
-    }
-    STMT* stmt = static_cast<STMT*>(StatementHandle);
-    const DBC* dbc = stmt->dbc;
-    const ENV* env = dbc->env;
+    return odbcapi_guard::GuardedCall<STMT>("SQLSetStmtOption", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLSetStmtOption";
+        if (!HasEnvAccess<STMT>(StatementHandle)) {
+            return SQL_INVALID_HANDLE;
+        }
+        STMT* stmt = static_cast<STMT*>(StatementHandle);
+        const DBC* dbc = stmt->dbc;
+        const ENV* env = dbc->env;
 
-    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
 
-    if (!HasWrappedHandle(stmt)) {
-        return SQL_INVALID_HANDLE;
-    }
-    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtOption>(env->driver_lib_loader, RdsFuncNames::SetStmtOption,
-        stmt->wrapped_stmt, Option, Param
-    );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        if (!HasWrappedHandle(stmt)) {
+            return SQL_INVALID_HANDLE;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtOption>(env->driver_lib_loader, RdsFuncNames::SetStmtOption,
+            stmt->wrapped_stmt, Option, Param
+        );
+        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    });
 }
 
 SQLRETURN SQL_API SQLTransact(
@@ -1466,14 +1547,16 @@ SQLRETURN SQL_API SQLTransact(
     SQLHDBC        ConnectionHandle,
     SQLUSMALLINT   CompletionType)
 {
-    LOG(INFO) << "Entering SQLTransact";
-    if (nullptr == EnvironmentHandle && nullptr == ConnectionHandle) {
-        return SQL_INVALID_HANDLE;
-    }
+    return odbcapi_guard::GuardedCall<ENV>("SQLTransact", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+        LOG(INFO) << "Entering SQLTransact";
+        if (nullptr == EnvironmentHandle && nullptr == ConnectionHandle) {
+            return SQL_INVALID_HANDLE;
+        }
 
-    return RDS_SQLEndTran(
-        ConnectionHandle ? SQL_HANDLE_DBC : SQL_HANDLE_ENV,
-        ConnectionHandle ? ConnectionHandle : EnvironmentHandle,
-        static_cast<SQLSMALLINT>(CompletionType)
-    );
+        return RDS_SQLEndTran(
+            ConnectionHandle ? SQL_HANDLE_DBC : SQL_HANDLE_ENV,
+            ConnectionHandle ? ConnectionHandle : EnvironmentHandle,
+            static_cast<SQLSMALLINT>(CompletionType)
+        );
+    });
 }

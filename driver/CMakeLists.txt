@@ -117,6 +117,7 @@ set(INC
     ${CMAKE_CURRENT_SOURCE_DIR}/util/rds_utils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/sliding_cache_map.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/sql_query_analyzer.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/util/thread_guard.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/storage/storage_service.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/windows_headers.h
 
@@ -130,6 +131,7 @@ set(INC
     ${CMAKE_CURRENT_SOURCE_DIR}/error.h
     ${CMAKE_CURRENT_SOURCE_DIR}/host_info.h
     ${CMAKE_CURRENT_SOURCE_DIR}/odbcapi.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/odbcapi_guard.h
     ${CMAKE_CURRENT_SOURCE_DIR}/odbcapi_rds_helper.h
 
     # Webserver

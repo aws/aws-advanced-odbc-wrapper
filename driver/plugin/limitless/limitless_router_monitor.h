@@ -77,6 +77,7 @@ protected:
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
     void Run(SQLHENV henv, SQLHDBC conn, const std::map<std::string, std::string>& conn_attr, int host_port);
+    bool MonitorIteration(SQLHENV henv, SQLHDBC& conn, const std::map<std::string, std::string>& conn_attr, int host_port);
 };
 
 #endif // LIMITLESS_ROUTER_MONITOR_H_

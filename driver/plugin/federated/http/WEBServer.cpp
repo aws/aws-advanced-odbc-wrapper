@@ -16,6 +16,7 @@
 
 #include "../../../util/logger_wrapper.h"
 #include "../../../util/number_utils.h"
+#include "../../../util/thread_guard.h"
 #include "HtmlResponse.h"
 #include "SocketStream.h"
 
@@ -44,7 +45,9 @@ void WEBServer::LaunchServer()
 {
     // Create thread to launch the server to listen the incoming connection.
     // Waiting for the redirect response from the /oauth2/authorize.
-    thread_ = std::thread(&WEBServer::ListenerThread, this);
+    thread_ = std::thread([this]() {
+        RunGuarded("WEB Server listener thread", [this]() { this->ListenerThread(); });
+    });
 }
 
 void WEBServer::Join()

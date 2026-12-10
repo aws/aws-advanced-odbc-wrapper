@@ -24,6 +24,7 @@
 #include "../../util/aws_sdk_helper.h"
 #include "../../util/logger_wrapper.h"
 #include "../../util/rds_utils.h"
+#include "../../util/thread_guard.h"
 
 #include <chrono>
 #include <optional>
@@ -63,7 +64,18 @@ CustomEndpointMonitor::~CustomEndpointMonitor() {
 }
 
 void CustomEndpointMonitor::Run() {
-    try {
+    // An error must not permanently end endpoint monitoring; rebuild the client and retry after a delay.
+    while (is_running_.load()) {
+        if (RunGuarded("Custom Endpoint Monitor", [this]() { this->MonitorLoop(); })) {
+            break;
+        }
+        std::this_thread::sleep_for(refresh_rate_ms_);
+    }
+    is_running_.store(false);
+}
+
+void CustomEndpointMonitor::MonitorLoop() {
+    {
         Aws::RDS::RDSClientConfiguration client_config;
         if (!region_.empty()) {
             client_config.region = region_;
@@ -141,10 +153,7 @@ void CustomEndpointMonitor::Run() {
                 (refresh_rate_ms_ - elapsed_time).count() : 0;
             std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_dir));
         }
-    } catch (const std::exception& ex) {
-        LOG(ERROR) << "Custom Endpoint Monitor encountered error: " << ex.what();
     }
-    is_running_.store(false);
 }
 
 bool CustomEndpointMonitor::HasInfo() {
