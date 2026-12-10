@@ -97,15 +97,6 @@ SQLRETURN RDS_SQLColAttribute(
     SQLSMALLINT *  StringLengthPtr,
     SQLLEN *       NumericAttributePtr);
 
-SQLRETURN RDS_SQLColAttributes(
-    SQLHSTMT       StatementHandle,
-    SQLUSMALLINT   ColumnNumber,
-    SQLUSMALLINT   FieldIdentifier,
-    SQLPOINTER     CharacterAttributePtr,
-    SQLSMALLINT    BufferLength,
-    SQLSMALLINT *  StringLengthPtr,
-    SQLLEN *       NumericAttributePtr);
-
 SQLRETURN RDS_SQLColumnPrivileges(
     SQLHSTMT       StatementHandle,
     SQLTCHAR *     CatalogName,

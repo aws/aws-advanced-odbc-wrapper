@@ -422,15 +422,6 @@ bool OdbcHelper::NeedsConversion() const {
 #endif
 }
 
-std::vector<SQLTCHAR> OdbcHelper::AllocateConversionBuffer(const size_t byte_count) const {
-    const size_t char_count = byte_count / sizeof(SQLTCHAR);
-    const size_t local_buf_size = GetUse4BytesBaseDriver()
-        ? char_count * 2
-        : char_count;
-    std::vector<SQLTCHAR> buffer(local_buf_size, 0);
-    return buffer;
-}
-
 size_t OdbcHelper::GetTargetByteCount(const bool wrapper_call, const size_t char_count) const {
     const size_t multiplier = !wrapper_call && GetUse4BytesUserApp() ? 2 : 1;
     return char_count * multiplier * sizeof(SQLTCHAR);
@@ -582,36 +573,4 @@ bool OdbcHelper::IsStringColAttribute(const SQLUSMALLINT field_identifier) {
     // SQL_COLUMN_TYPE_NAME, SQL_COLUMN_TABLE_NAME, SQL_COLUMN_OWNER_NAME, SQL_COLUMN_QUALIFIER_NAME and
     // SQL_COLUMN_LABEL have the values of their SQL_DESC_ names; SQL_COLUMN_NAME doesn't.
     return field_identifier == SQL_COLUMN_NAME || IsStringDescField(static_cast<SQLSMALLINT>(field_identifier));
-}
-
-void OdbcHelper::AdjustByteLength(SQLSMALLINT* length_ptr) const {
-#ifdef UNICODE
-    if (length_ptr && *length_ptr > 0) {
-        const bool user_4_byte = GetUse4BytesUserApp();
-        // Expanded, driver 2-byte -> user 4-byte
-        if (user_4_byte && !GetUse4BytesBaseDriver()) {
-            *length_ptr *= 2;
-        }
-        // Shrunk, driver 4-byte -> user 2-byte
-        if (!user_4_byte && GetUse4BytesBaseDriver()) {
-            *length_ptr /= 2;
-        }
-    }
-#endif
-}
-
-void OdbcHelper::AdjustByteLength(SQLINTEGER* length_ptr) const {
-    #ifdef UNICODE
-        if (length_ptr && *length_ptr > 0) {
-            const bool user_4_byte = GetUse4BytesUserApp();
-            // Expanded, driver 2-byte -> user 4-byte
-            if (user_4_byte && !GetUse4BytesBaseDriver()) {
-                *length_ptr *= 2;
-            }
-            // Shrunk, driver 4-byte -> user 2-byte
-            if (!user_4_byte && GetUse4BytesBaseDriver()) {
-                *length_ptr /= 2;
-            }
-        }
-    #endif
 }

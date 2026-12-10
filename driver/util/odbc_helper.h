@@ -106,10 +106,6 @@ public:
 
     [[nodiscard]] size_t GetTargetByteCount(bool wrapper_call, size_t char_count) const;
 
-    // Returns an appropriately sized intermediate buffer for driver output conversion.
-    // Caller should check NeedsConversion() first.
-    [[nodiscard]] std::vector<SQLTCHAR> AllocateConversionBuffer(size_t byte_count) const;
-
 #if UNICODE
     // For a function that returns a string, when the app's characters and the base driver's differ in size. call(buffer,
     // length, &full_length) calls the base driver with a buffer of its own and that buffer's BufferLength, and sets the
@@ -129,10 +125,6 @@ public:
     static bool IsStringDiagField(SQLSMALLINT diag_identifier);
     static bool IsStringInfoType(SQLUSMALLINT info_type);
     static bool IsStringColAttribute(SQLUSMALLINT field_identifier);
-
-    // Adjust StringLengthPtr due to potential manipulation by wrapper
-    void AdjustByteLength(SQLSMALLINT* length_ptr) const;
-    void AdjustByteLength(SQLINTEGER* length_ptr) const;
 
 private:
     std::shared_ptr<RdsLibLoader> lib_loader_;
