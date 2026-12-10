@@ -2975,6 +2975,60 @@ bool RDS_RefuseCopiedBinding(STMT* stmt, bool rows, const char* function) {
     RDS_WcharCopiesError(stmt, function, MULTI_ROW_USE);
     return true;
 }
+
+bool RDS_HasRecordCopy(DESC* desc, SQLSMALLINT record) {
+    STMT* stmt = desc->stmt;
+    if (stmt == nullptr || record < 1 || !stmt->dbc->plugin_service->GetOdbcHelper()->NeedsConversion()) {
+        return false;
+    }
+    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
+    const auto number = static_cast<SQLUSMALLINT>(record);
+    if (desc == stmt->app_row_desc) {
+        return std::ranges::any_of(stmt->bound_col_buffers,
+            [number](const BoundColBuffer& buffer) { return buffer.column_number == number; });
+    }
+    return desc == stmt->app_param_desc && std::ranges::any_of(stmt->bound_param_buffers,
+        [number](const BoundParamBuffer& buffer) { return buffer.param_number == number; });
+}
+
+bool RDS_RefuseWideRecord(DESC* desc, SQLSMALLINT record, SQLSMALLINT field, SQLPOINTER value, bool record_copy,
+    const char* function)
+{
+    switch (field) {
+        case SQL_DESC_TYPE:
+        case SQL_DESC_CONCISE_TYPE:
+        case SQL_DESC_DATA_PTR:
+        case SQL_DESC_OCTET_LENGTH:
+        case SQL_DESC_OCTET_LENGTH_PTR:
+        case SQL_DESC_INDICATOR_PTR:
+            break;
+        default:
+            return false;
+    }
+    // An explicit descriptor, or a statement's ARD or APD, not its IRD or IPD.
+    const STMT* stmt = desc->stmt;
+    if (record < 1 || (stmt != nullptr && desc != stmt->app_row_desc && desc != stmt->app_param_desc)
+        || !desc->dbc->plugin_service->GetOdbcHelper()->NeedsConversion()) {
+        return false;
+    }
+    // A copied record's base record points at the copy, which its binding sized.
+    bool refused = record_copy;
+    if (!refused && (field == SQL_DESC_TYPE || field == SQL_DESC_CONCISE_TYPE)) {
+        refused = static_cast<SQLSMALLINT>(reinterpret_cast<SQLLEN>(value)) == SQL_C_WCHAR;
+    } else if (!refused && field != SQL_DESC_OCTET_LENGTH) {
+        // The base driver would read or write its own width in the app's buffer.
+        SQLSMALLINT type = 0;
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLGetDescField>(desc->dbc->env->driver_lib_loader, RdsFuncNames::GetDescField,
+            desc->wrapped_desc, record, SQL_DESC_CONCISE_TYPE, &type, SQL_IS_SMALLINT, nullptr
+        );
+        refused = res.fn_load_success && SQL_SUCCEEDED(res.fn_result) && type == SQL_C_WCHAR;
+    }
+    if (refused) {
+        RDS_WcharCopiesError(desc, function, "Setting a SQL_C_WCHAR record's type, buffer, length or indicator through"
+            " an application descriptor");
+    }
+    return refused;
+}
 #endif
 
 SQLRETURN RDS_SQLSetDescField(
@@ -2994,6 +3048,7 @@ SQLRETURN RDS_SQLSetDescField(
 #if UNICODE && !defined(_WIN32)
     // Before the descriptor's lock: a statement's lock is taken before its descriptors'.
     const bool refused = IsMultiRowDescField(FieldIdentifier, ValuePtr) && RDS_HasOneRowCopies(desc);
+    const bool record_copy = RDS_HasRecordCopy(desc, RecNumber);
 #endif
     const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
     ClearError(desc);
@@ -3004,6 +3059,9 @@ SQLRETURN RDS_SQLSetDescField(
 #if UNICODE && !defined(_WIN32)
     if (refused) {
         return RDS_WcharCopiesError(desc, "SQLSetDescField", MULTI_ROW_USE);
+    }
+    if (RDS_RefuseWideRecord(desc, RecNumber, FieldIdentifier, ValuePtr, record_copy, "SQLSetDescField")) {
+        return SQL_ERROR;
     }
 #endif
 #if UNICODE

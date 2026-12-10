@@ -63,6 +63,8 @@ namespace {
         // The base driver's frees of descriptors ("desc") and its disconnects ("disconnect"), in order.
         std::vector<std::string> order;
         int desc_frees = 0;
+        std::map<std::pair<SQLHDESC, SQLSMALLINT>, SQLSMALLINT> types;  // records' types, by descriptor and number
+        int record_sets = 0;  // SQLSetDescField and SQLSetDescRec calls
     };
     std::unique_ptr<FakeDescBaseDriver> desc_base_driver;
 
@@ -159,8 +161,11 @@ namespace {
         return SQL_SUCCESS;
     }
 
-    SQLRETURN FakeGetDescField(SQLHDESC /*desc*/, SQLSMALLINT /*record*/, SQLSMALLINT /*field*/, SQLPOINTER /*value*/,
+    SQLRETURN FakeGetDescField(SQLHDESC desc, SQLSMALLINT record, SQLSMALLINT field, SQLPOINTER value,
                                SQLINTEGER /*length*/, SQLINTEGER* /*out_length*/) {
+        if (value != nullptr && (field == SQL_DESC_TYPE || field == SQL_DESC_CONCISE_TYPE)) {
+            *static_cast<SQLSMALLINT*>(value) = desc_base_driver->types[{desc, record}];
+        }
         return SQL_SUCCESS;
     }
 
@@ -173,12 +178,14 @@ namespace {
 
     SQLRETURN FakeSetDescField(SQLHDESC /*desc*/, SQLSMALLINT /*record*/, SQLSMALLINT /*field*/, SQLPOINTER /*value*/,
                                SQLINTEGER /*length*/) {
+        ++desc_base_driver->record_sets;
         return SQL_SUCCESS;
     }
 
     SQLRETURN FakeSetDescRec(SQLHDESC /*desc*/, SQLSMALLINT /*record*/, SQLSMALLINT /*type*/, SQLSMALLINT /*subtype*/,
                              SQLLEN /*length*/, SQLSMALLINT /*precision*/, SQLSMALLINT /*scale*/, SQLPOINTER /*data*/,
                              SQLLEN* /*string_length*/, SQLLEN* /*indicator*/) {
+        ++desc_base_driver->record_sets;
         return SQL_SUCCESS;
     }
 
@@ -781,6 +788,49 @@ TEST_F(DescriptorTest, ExplicitOrCopiedDescriptorOverWideCharacterCopiesIsRefuse
     EXPECT_TRUE(desc_base_driver->desc_sets.empty());
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_ROW_DESC, nullptr, SQL_IS_POINTER));
     EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetStmtAttr(stmt, SQL_ATTR_APP_PARAM_DESC, nullptr, SQL_IS_POINTER));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, desc));
+    Disconnect(dbc);
+}
+
+// When the widths differ, an ARD or APD record made SQL_C_WCHAR through SQLSetDescField or SQLSetDescRec, or a
+// SQL_C_WCHAR one given a buffer, would have the base driver read and write its own width in the app's buffer, and a
+// record SQLBindCol or SQLBindParameter copied would no longer match its copy. These are SQL_ERROR with HYC00 and
+// don't reach the base driver. Other types, and the IPD's SQL types, go through.
+TEST_F(DescriptorTest, WideRecordsSetThroughAnApplicationDescriptorAreRefused) {
+    env_.use_4_bytes_user_app = true;
+    DBC* dbc = Connect(&base_dbc_);
+    SQLHSTMT stmt = AllocStmt(dbc);
+    SQLHDESC ard = GetDesc(stmt, SQL_ATTR_APP_ROW_DESC);
+    SQLHDESC apd = GetDesc(stmt, SQL_ATTR_APP_PARAM_DESC);
+    SQLHDESC desc = AllocDesc(dbc);
+    const auto as_value = [](SQLLEN value) { return reinterpret_cast<SQLPOINTER>(value); };
+
+    for (SQLHDESC app_desc : {ard, apd, desc}) {
+        EXPECT_EQ(SQL_ERROR, RDS_SQLSetDescField(app_desc, 2, SQL_DESC_CONCISE_TYPE, as_value(SQL_C_WCHAR), 0));
+        EXPECT_EQ("HYC00", StateOf(AsDesc(app_desc)->err));
+        EXPECT_EQ(SQL_ERROR, SQLSetDescRec(app_desc, 2, SQL_C_WCHAR, 0, sizeof(text_), 0, 0, text_, &indicator_,
+                                           &indicator_));
+        EXPECT_EQ("HYC00", StateOf(AsDesc(app_desc)->err));
+    }
+    // A record the base driver has as SQL_C_WCHAR, as SQLCopyDesc from an IRD can make one.
+    desc_base_driver->types[{AsDesc(ard)->wrapped_desc, 3}] = SQL_C_WCHAR;
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetDescField(ard, 3, SQL_DESC_DATA_PTR, text_, 0));
+    EXPECT_EQ("HYC00", StateOf(AsDesc(ard)->err));
+    EXPECT_EQ(SQL_SUCCESS, BindTextColumn(stmt));
+    EXPECT_EQ(SQL_SUCCESS, BindTextParameter(stmt));
+    EXPECT_EQ(SQL_ERROR, RDS_SQLSetDescField(ard, 1, SQL_DESC_OCTET_LENGTH, as_value(1024), 0));
+    EXPECT_EQ("HYC00", StateOf(AsDesc(ard)->err));
+    EXPECT_EQ(SQL_ERROR, SQLSetDescRec(apd, 1, SQL_C_SLONG, 0, 0, 0, 0, &value_, &indicator_, &indicator_));
+    EXPECT_EQ("HYC00", StateOf(AsDesc(apd)->err));
+    EXPECT_EQ(0, desc_base_driver->record_sets);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetDescField(ard, 2, SQL_DESC_CONCISE_TYPE, as_value(SQL_C_SLONG), 0));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetDescField(ard, 2, SQL_DESC_DATA_PTR, &value_, 0));
+    EXPECT_EQ(SQL_SUCCESS, SQLSetDescRec(apd, 2, SQL_C_SLONG, 0, 0, 0, 0, &value_, &indicator_, &indicator_));
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetDescField(GetDesc(stmt, SQL_ATTR_IMP_PARAM_DESC), 1, SQL_DESC_CONCISE_TYPE,
+                                               as_value(SQL_WCHAR), 0));
+    EXPECT_EQ(4, desc_base_driver->record_sets);
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DESC, desc));
     Disconnect(dbc);
