@@ -110,9 +110,10 @@ void ClusterTopologyMonitor::SetClusterId(const std::string& cluster_id) {
 std::vector<HostInfo> ClusterTopologyMonitor::ForceRefresh(const bool verify_writer, const std::chrono::milliseconds timeout_ms) {
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     const std::chrono::steady_clock::time_point ignore_topology = ignore_topology_request_end_ms_.load();
-    if (ignore_topology != epoch_ && now > ignore_topology) {
+    if (ignore_topology != epoch_ && now < ignore_topology) {
         // Previous failover has just completed. We can use results of it without triggering a new topology update.
         if (std::vector<HostInfo> hosts = plugin_service_->GetHosts(); !hosts.empty()) {
+            LOG(INFO) << "Ignoring topology refresh request, using the topology verified after the last failover";
             return hosts;
         }
     }
@@ -343,12 +344,7 @@ std::vector<HostInfo> ClusterTopologyMonitor::OpenAnyConnGetHosts() {
         hosts = FetchTopologyUpdateCache(static_cast<SQLHDBC>(main_hdbc_ ? *main_hdbc_ : SQL_NULL_HDBC));
     }
     if (thread_writer_verified) {
-        // Writer verified at initial connection & failovers but want to ignore new topology requests after failover
-        // The first writer will be able to set from epoch to a proper end time
-        std::chrono::steady_clock::time_point expected = std::chrono::steady_clock::time_point{}; // Epoch
-        const std::chrono::steady_clock::time_point new_time =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(ignore_topology_request_ms_);
-        ignore_topology_request_end_ms_.compare_exchange_strong(expected, new_time);
+        OnWriterVerified();
     }
 
     if (hosts.empty()) {
@@ -403,6 +399,15 @@ bool ClusterTopologyMonitor::HandleRegularMode() {
 
     DelayMainThread(false);
     return true;
+}
+
+void ClusterTopologyMonitor::OnWriterVerified() {
+    // The writer is verified on the initial connection and after each failover, but topology
+    // requests should only be ignored after a failover. The first verification opens no window.
+    if (!writer_verified_before_.exchange(true)) {
+        return;
+    }
+    ignore_topology_request_end_ms_.store(std::chrono::steady_clock::now() + ignore_topology_request_ms_);
 }
 
 void ClusterTopologyMonitor::HandleIgnoreTopologyTiming() {
@@ -477,12 +482,7 @@ bool ClusterTopologyMonitor::GetPossibleWriterConn() {
         main_writer_host_info_ = std::make_shared<HostInfo>(local_hostinfo);
         is_writer_connection_.store(true);
         high_refresh_end_time_ = std::chrono::steady_clock::now() + high_refresh_rate_after_panic_;
-
-        // Writer verified at initial connection & failovers but want to ignore new topology requests after failover
-        // The first writer will be able to set from epoch to a proper end time
-        std::chrono::steady_clock::time_point expected = std::chrono::steady_clock::time_point{}; // Epoch
-        const std::chrono::steady_clock::time_point new_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(ignore_topology_request_ms_);
-        ignore_topology_request_end_ms_.compare_exchange_strong(expected, new_time);
+        OnWriterVerified();
 
         node_threads_stop_.store(true);
     }
