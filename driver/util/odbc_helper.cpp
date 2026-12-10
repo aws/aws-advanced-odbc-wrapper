@@ -366,23 +366,25 @@ void OdbcHelper::ConvertDriverOutputToTarget(
     }
 #if UNICODE
     const bool user_4_byte = !wrapper_call && GetUse4BytesUserApp();
-    const size_t src_char_count = GetUse4BytesBaseDriver()
-        ? src_byte_count / sizeof(SQLTCHAR) / 2
-        : src_byte_count / sizeof(SQLTCHAR);
+    const size_t driver_step = GetUse4BytesBaseDriver() ? 2 : 1;  // SQLTCHARs per base driver character
+    const size_t src_char_count = src_byte_count / sizeof(SQLTCHAR) / driver_step;
     const size_t dst_char_count = user_4_byte
         ? dst_byte_count / sizeof(SQLTCHAR) / 2
         : dst_byte_count / sizeof(SQLTCHAR);
+    // The base driver's string length, in its characters: only the string and its terminator go into the app's buffer
+    size_t src_length = 0;
+    while (src_length < src_char_count && (src[src_length * driver_step] != 0
+        || (driver_step == 2 && src[(src_length * driver_step) + 1] != 0))) {
+        src_length++;
+    }
 
     if (user_4_byte == GetUse4BytesBaseDriver()) {
-        // Both the client application and the base driver use 4-byte data.
-        // Copy the data as-is.
-        const size_t max_copy = src_byte_count > dst_byte_count
-            ? dst_byte_count
-            : src_byte_count;
-        std::memcpy(dst, src, max_copy);
+        // The same character size: copy the string and its terminator as they are.
+        const size_t copy_chars = std::min(src_length < src_char_count ? src_length + 1 : src_length, dst_char_count);
+        std::memcpy(dst, src, copy_chars * driver_step * sizeof(SQLTCHAR));
     } else if (user_4_byte) {
         // Expand the driver output from 2-byte to 4-byte for the client application.
-        ConvertUTF16ToUTF32(src, dst, src_char_count, dst_char_count * 2);
+        ConvertUTF16ToUTF32(src, dst, src_length, dst_char_count * 2);
     } else {
         // Narrow driver output from 4-byte to 2-byte for the client application.
         // Or copy as-is if both are 2-byte.
