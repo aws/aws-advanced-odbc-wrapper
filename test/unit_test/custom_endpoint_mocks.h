@@ -25,10 +25,18 @@
 
 class MockCustomEndpointMonitor : public CustomEndpointMonitor {
 public:
-    MockCustomEndpointMonitor() : CustomEndpointMonitor() {};
+    MockCustomEndpointMonitor() : CustomEndpointMonitor(false) {};
 
     MOCK_METHOD(bool, HasInfo, (), ());
     MOCK_METHOD(void, Run, (), ());
+};
+
+class TestCustomEndpointMonitor : public CustomEndpointMonitor {
+public:
+    // Starts in running state to test for delay.
+    explicit TestCustomEndpointMonitor(bool is_running) : CustomEndpointMonitor(is_running) {}
+    using CustomEndpointMonitor::DelayMonitorThread;
+    using CustomEndpointMonitor::Stop;
 };
 
 #endif // CUSTOM_ENDPOINT_MOCKS_H_
