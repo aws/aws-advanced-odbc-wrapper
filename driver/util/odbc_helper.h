@@ -132,7 +132,6 @@ public:
 
     // Adjust StringLengthPtr due to potential manipulation by wrapper
     void AdjustByteLength(SQLSMALLINT* length_ptr) const;
-    void AdjustByteLength(SQLINTEGER* length_ptr) const;
 
 private:
     std::shared_ptr<RdsLibLoader> lib_loader_;
