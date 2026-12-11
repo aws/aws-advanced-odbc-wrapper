@@ -44,12 +44,22 @@ HOST_ROLE TopologyUtil::GetConnectionRole(SQLHDBC hdbc) {
     bool is_reader = false;
     SQLLEN len = 0;
 
+    bool fetched = false;
+
     const RdsLibResult res = this->odbc_helper_->BaseAllocStmt(&dbc->wrapped_dbc, &stmt);
     if (SQL_SUCCEEDED(res.fn_result)) {
-        this->odbc_helper_->ExecDirect(&stmt, dialect_->GetIsReaderQuery());
-        this->odbc_helper_->BindCol(&stmt, IS_READER_COL, SQL_BIT, &is_reader, sizeof(is_reader), &len);
-        this->odbc_helper_->Fetch(&stmt);
+        const RdsLibResult exec_res = this->odbc_helper_->ExecDirect(&stmt, dialect_->GetIsReaderQuery());
+        if (SQL_SUCCEEDED(exec_res.fn_result)) {
+            this->odbc_helper_->BindCol(&stmt, IS_READER_COL, SQL_BIT, &is_reader, sizeof(is_reader), &len);
+            const RdsLibResult fetch_res = this->odbc_helper_->Fetch(&stmt);
+            fetched = SQL_SUCCEEDED(fetch_res.fn_result);
+        }
         this->odbc_helper_->BaseFreeStmt(&stmt);
+    }
+
+    if (!fetched) {
+        LOG(WARNING) << "GetConnectionRole failed to determine the connection role";
+        return UNKNOWN;
     }
 
     return is_reader ? READER : WRITER;
