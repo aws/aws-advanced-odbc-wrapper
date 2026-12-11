@@ -17,7 +17,9 @@
 #include <gtest/gtest.h>
 
 #include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "../../driver/driver.h"
 #include "../../driver/odbcapi.h"
@@ -191,7 +193,6 @@ TEST_F(PutDataChunkTest, NullTerminatedLength) {
     EXPECT_EQ(SQL_SUCCESS, SQLPutData(stmt_, buf.data(), SQL_NTS));
     EXPECT_EQ(U"abc", g_received);
 }
-
 
 // SQL_DEFAULT_PARAM (and other negative indicators) are not text and must reach the base driver untouched.
 TEST_F(PutDataChunkTest, NonTextIndicatorsPassThrough) {

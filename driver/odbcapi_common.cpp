@@ -102,7 +102,7 @@ void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
             continue;
         }
 
-        SQLTCHAR* app_data = static_cast<SQLTCHAR*>(buffer.app_ptr);
+        const SQLTCHAR* app_data = static_cast<const SQLTCHAR*>(buffer.app_ptr);
 
         // Get explicit user length or get length of app_data
         size_t char_count;
