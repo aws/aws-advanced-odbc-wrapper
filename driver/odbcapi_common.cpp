@@ -102,7 +102,7 @@ void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
             continue;
         }
 
-        SQLTCHAR* app_data = static_cast<SQLTCHAR*>(buffer.app_ptr);
+        const SQLTCHAR* app_data = static_cast<const SQLTCHAR*>(buffer.app_ptr);
 
         // Get explicit user length or get length of app_data
         size_t char_count;
@@ -116,8 +116,25 @@ void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
                 : char_count / 2;
         }
 
+        // Length of the text in UTF-16 units. A 4-byte app is converted first, since supplementary
+        // characters take two units, and so that no more than the app's char_count characters are read.
+        std::u16string app_utf16;
+        size_t utf16_len = char_count;
+        if (use_4_app) {
+            std::u32string utf32;
+            for (size_t i = 0; i < char_count; i++) {
+                const char32_t cp = ReadUtf32Char(app_data, i);
+                if (cp == 0) {
+                    break;
+                }
+                utf32.push_back(cp);
+            }
+            app_utf16 = Utf::Utf32ToUtf16(utf32.data(), utf32.size());
+            utf16_len = app_utf16.size();
+        }
+
         // Resize local buffer to runtime length of app_data
-        const size_t app_data_size = 1 + char_count;
+        const size_t app_data_size = 1 + utf16_len;
         const size_t local_buf_resize = use_4_base
             ? app_data_size * 2
             : app_data_size;
@@ -127,7 +144,8 @@ void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
 
         if (use_4_app) {
             // User app UTF32 -> local buffer UTF16
-            Convert4To2ByteString(true, app_data, buffer.local_buf.data(), app_data_size);
+            std::copy(app_utf16.begin(), app_utf16.end(), buffer.local_buf.begin());
+            buffer.local_buf[utf16_len] = 0;
         } else {
             // Copy as-is
             const size_t src_len = char_count;
@@ -1253,7 +1271,8 @@ SQLRETURN SQL_API SQLPutData(
     }
 
 #if UNICODE && !defined(_WIN32)
-    if (stmt->put_data_char_conversion && DataPtr != nullptr && StrLen_or_Ind != SQL_NULL_DATA && StrLen_or_Ind != 0) {
+    // Only a positive byte length or SQL_NTS carries text; SQL_NULL_DATA, SQL_DEFAULT_PARAM etc. pass through.
+    if (stmt->put_data_char_conversion && DataPtr != nullptr && (StrLen_or_Ind > 0 || StrLen_or_Ind == SQL_NTS)) {
         const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
         const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
 
@@ -1263,12 +1282,26 @@ SQLRETURN SQL_API SQLPutData(
         const SQLLEN char_len = StrLen_or_Ind > 0
             ? StrLen_or_Ind / static_cast<SQLLEN>(use_4_app ? sizeof(SQLTCHAR) * 2 : sizeof(SQLTCHAR))
             : StrLen_or_Ind;
-        const size_t src_len = GetLenOfSqltcharArray(const_cast<SQLTCHAR*>(app_data), char_len, use_4_app);
+        // GetLenOfSqltcharArray returns a buffer size (UTF-16 units + 1 for the NUL), not a unit count.
+        const size_t buf_len = GetLenOfSqltcharArray(const_cast<SQLTCHAR*>(app_data), char_len, use_4_app);
+        const size_t src_len = buf_len > 0 ? buf_len - 1 : 0;
         const size_t local_buf_size = use_4_base ? (src_len + 1) * 2 : src_len + 1;
         std::vector<SQLTCHAR> local_buf(local_buf_size, 0);
 
         if (use_4_app) {
-            Convert4To2ByteString(true, const_cast<SQLTCHAR*>(app_data), local_buf.data(), src_len + 1);
+            // Read exactly the characters supplied; a chunk is not NUL-terminated.
+            std::u32string utf32;
+            for (size_t i = 0; char_len == SQL_NTS || i < static_cast<size_t>(char_len); i++) {
+                const char32_t cp = ReadUtf32Char(app_data, i);
+                if (cp == 0) {
+                    break;
+                }
+                utf32.push_back(cp);
+            }
+            const std::u16string utf16 = Utf::Utf32ToUtf16(utf32.data(), utf32.size());
+            const size_t n = std::min(utf16.size(), src_len);
+            std::copy_n(utf16.begin(), n, local_buf.begin());
+            local_buf[n] = 0;
         } else {
             std::memcpy(local_buf.data(), app_data, src_len * sizeof(SQLTCHAR));
             local_buf[src_len] = 0;
