@@ -123,6 +123,11 @@ struct DBC {
     CONN_STATUS conn_status;
     TRANSACTION_STATUS transaction_status;
     bool auto_commit = true;  // By default, drivers will be in auto commit mode
+    // A statement call failed or warned since the transaction began, so the server may have ended the transaction.
+    // Atomic: SQLParamData sets it holding only the statement's lock.
+    std::atomic<bool> statement_failed_in_transaction = false;
+    // A plugin in the chain reads STMT::prepared_text, so SQLPrepare keeps it.
+    bool keep_prepared_text = false;
 
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
@@ -180,6 +185,9 @@ struct STMT {
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
     std::string cursor_name;
+    // UTF-8 text of the last successful SQLPrepare, when DBC::keep_prepared_text is set: SQLExecute passes no text down
+    // the plugin chain.
+    std::string prepared_text;
 
     // Buffers for UTF32 support
     std::vector<BoundColBuffer> bound_col_buffers;      // Intercepted WCHAR column bindings
@@ -229,6 +237,15 @@ inline bool HasWrappedHandle(const ENV* env) { return env != nullptr && env->wra
 inline bool HasWrappedHandle(const DBC* dbc) { return dbc != nullptr && dbc->wrapped_dbc != nullptr; }
 inline bool HasWrappedHandle(const STMT* stmt) { return stmt != nullptr && stmt->wrapped_stmt != nullptr; }
 inline bool HasWrappedHandle(const DESC* desc) { return desc != nullptr && desc->wrapped_desc != nullptr; }
+
+// Notes a statement call that failed or warned in a transaction: psqlODBC can report the failed rows of a parameter
+// array with SQL_SUCCESS_WITH_INFO.
+inline void NoteStatementResult(DBC* dbc, SQLRETURN ret) {
+    if ((ret == SQL_ERROR || ret == SQL_SUCCESS_WITH_INFO)
+        && (!dbc->auto_commit || dbc->transaction_status == TRANSACTION_OPEN)) {
+        dbc->statement_failed_in_transaction = true;
+    }
+}
 
 // Releases the handle's error record and re-arms the SQLError one-shot flag.
 template <typename HandleT>

@@ -17,6 +17,7 @@
 #include "util/auth_provider.h"
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -27,6 +28,9 @@
 #include "plugin/blue_green/blue_green_plugin.h"
 #include "plugin/custom_endpoint/custom_endpoint_plugin.h"
 #include "plugin/default_plugin.h"
+#include "plugin/dsql/dsql_auth_plugin.h"
+#include "plugin/dsql/dsql_compatibility_plugin.h"
+#include "plugin/dsql/dsql_occ_retry_plugin.h"
 #include "plugin/failover/failover_plugin.h"
 #include "plugin/federated/adfs_auth_plugin.h"
 #include "plugin/federated/aws_sso_auth_plugin.h"
@@ -40,6 +44,7 @@
 #include "util/connection_string_helper.h"
 #include "util/connection_string_keys.h"
 #include "util/core_service.h"
+#include "util/dsql_connection_validator.h"
 #include "util/logger_wrapper.h"
 #include "util/map_utils.h"
 #include "util/odbc_dsn_helper.h"
@@ -178,6 +183,24 @@ namespace {
             return SQL_ERROR;
         }
     }
+
+    // Puts back the connection attributes an Aurora DSQL connect started from (RDS_InitializeConnection's copy): a
+    // reused handle parses its next connection string into the same map, where a value the connect derived (SERVER
+    // from SERVERNAME, UID from USERNAME or its default) would beat the one the application gives then. PWD stays as
+    // the connect left it: RDS_AUTH_TYPE=DSQL erases PWD after the connect, and the copy would bring the application's
+    // back.
+    void RestoreConnAttr(DBC* dbc, std::optional<std::map<std::string, std::string>>& conn_attr_as_set)
+    {
+        if (!conn_attr_as_set) {
+            return;
+        }
+        auto password = dbc->conn_attr.extract(KEY_DB_PASSWORD);
+        dbc->conn_attr = std::move(*conn_attr_as_set);
+        dbc->conn_attr.erase(KEY_DB_PASSWORD);
+        if (!password.empty()) {
+            dbc->conn_attr.insert(std::move(password));
+        }
+    }
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -208,6 +231,7 @@ SQLRETURN RDS_AllocDbc(
 
     {
         const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+        ClearError(env);
         env->dbc_list.emplace_back(dbc);
     }
 
@@ -302,6 +326,7 @@ SQLRETURN RDS_SQLSetEnvAttr(
     SQLRETURN ret = SQL_SUCCESS;
 
     const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+    ClearError(env);
 
     // Track new value
     env->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
@@ -344,6 +369,11 @@ SQLRETURN RDS_SQLEndTran(
                 if (!HasWrappedHandle(dbc)) {
                     return SQL_INVALID_HANDLE;
                 }
+                if (dbc->plugin_head) {
+                    if (const auto answer = dbc->plugin_head->TryEndTran(dbc, CompletionType)) {
+                        return *answer;
+                    }
+                }
                 res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
                     HandleType, dbc->wrapped_dbc, CompletionType
                 );
@@ -351,6 +381,7 @@ SQLRETURN RDS_SQLEndTran(
                 if (SQL_SUCCEEDED(ret) && dbc) {
                     dbc->transaction_status = TRANSACTION_CLOSED;
                 }
+                dbc->statement_failed_in_transaction = false;  // either outcome ends the transaction
             }
             break;
         case SQL_HANDLE_ENV:
@@ -363,28 +394,54 @@ SQLRETURN RDS_SQLEndTran(
                 const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
                 ClearError(env);
 
+                // Each connection's transaction ends, even after one fails; the first error is the result. A
+                // connection that is not connected has no transaction to end; a connected one that lost its
+                // base driver handle, as after a failed failover, is an error.
                 for (DBC* dbc : env->dbc_list) {
-                    // TODO - May need enhanced error handling due to multiple DBCs
-                    //   Should error out on the first?
                     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
                     ClearError(dbc);
 
                     if (!HasWrappedHandle(dbc)) {
-                        return SQL_INVALID_HANDLE;
+                        if (CONN_NOT_CONNECTED != dbc->conn_status && SQL_SUCCEEDED(ret)) {
+                            ret = SQL_INVALID_HANDLE;
+                        }
+                        continue;
                     }
-                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
-                        SQL_HANDLE_DBC, dbc->wrapped_dbc, CompletionType
-                    );
-                    ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
-                    if (SQL_SUCCEEDED(ret) && dbc) {
-                        dbc->transaction_status = TRANSACTION_CLOSED;
+                    std::optional<SQLRETURN> answer;
+                    if (dbc->plugin_head) {
+                        answer = dbc->plugin_head->TryEndTran(dbc, CompletionType);
+                    }
+                    SQLRETURN dbc_ret = SQL_SUCCESS;
+                    if (answer) {
+                        dbc_ret = *answer;
+                    } else {
+                        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
+                            SQL_HANDLE_DBC, dbc->wrapped_dbc, CompletionType
+                        );
+                        dbc_ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+                        if (SQL_SUCCEEDED(dbc_ret) && dbc) {
+                            dbc->transaction_status = TRANSACTION_CLOSED;
+                        }
+                    }
+                    dbc->statement_failed_in_transaction = false;
+                    if (!SQL_SUCCEEDED(dbc_ret) && SQL_SUCCEEDED(ret)) {
+                        ret = dbc_ret;
+                        // A plugin's answer is the wrapper's record, so the environment gets it too.
+                        if (answer && dbc->err) {
+                            env->err = std::make_unique<ErrInfo>(*dbc->err);
+                        }
                     }
                 }
 
-                res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
-                    HandleType, env->wrapped_env, CompletionType
-                );
-                ret = RDS_ProcessLibRes(HandleType, env, res);
+                if (env->driver_lib_loader && env->wrapped_env) {
+                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
+                        HandleType, env->wrapped_env, CompletionType
+                    );
+                    const SQLRETURN env_ret = RDS_ProcessLibRes(HandleType, env, res);
+                    if (SQL_SUCCEEDED(ret)) {
+                        ret = env_ret;
+                    }
+                }
             }
             break;
         default:
@@ -599,6 +656,12 @@ SQLRETURN RDS_GetConnectAttr(
     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
     ClearError(dbc);
 
+    if (dbc->plugin_head) {
+        if (const auto answer = dbc->plugin_head->TryGetConnectAttr(dbc, Attribute, ValuePtr, BufferLength, StringLengthPtr)) {
+            return *answer;
+        }
+    }
+
     SQLRETURN ret = SQL_ERROR;
 
     // If already connected, query value from underlying DBC
@@ -658,6 +721,12 @@ SQLRETURN RDS_SQLSetConnectAttr(
     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
     ClearError(dbc);
 
+    if (dbc->plugin_head) {
+        if (const auto answer = dbc->plugin_head->TrySetConnectAttr(dbc, Attribute, ValuePtr, StringLength)) {
+            return *answer;
+        }
+    }
+
     // If already connected, apply value to underlying DBC, otherwise track and apply on connect
     if (dbc->wrapped_dbc) {
 #if UNICODE
@@ -682,8 +751,16 @@ SQLRETURN RDS_SQLSetConnectAttr(
     dbc->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
 
     if (SQL_ATTR_AUTOCOMMIT == Attribute) {
+        const bool was_auto_commit = dbc->auto_commit;
         dbc->auto_commit = reinterpret_cast<SQLPOINTER>(SQL_AUTOCOMMIT_ON) == ValuePtr;
-        dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
+        // Autocommit set on while already on changes nothing in psqlODBC, so a transaction opened with BEGIN stays open.
+        if (!was_auto_commit || !dbc->auto_commit) {
+            dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
+        }
+        // A switch ends the transaction.
+        if (SQL_SUCCEEDED(ret) && dbc->auto_commit != was_auto_commit) {
+            dbc->statement_failed_in_transaction = false;
+        }
     }
 
     return ret;
@@ -980,10 +1057,12 @@ SQLRETURN RDS_SQLConnect(
 
     dbc->allow_interactive_auth = MapUtils::GetBooleanValue(dbc->conn_attr, KEY_SSO_ALLOW_INTERACTIVE, false);
 
+    std::optional<std::map<std::string, std::string>> conn_attr_as_set;
     // Connect if initialization successful
-    if (SQL_SUCCEEDED(RDS_InitializeConnection(dbc, conn_str_utf8))) {
+    if (SQL_SUCCEEDED(RDS_InitializeConnection(dbc, conn_str_utf8, &conn_attr_as_set))) {
         ret = dbc->plugin_head->Connect(ConnectionHandle, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
     }
+    RestoreConnAttr(dbc, conn_attr_as_set);
 
     return ret;
 }
@@ -1155,7 +1234,8 @@ SQLRETURN RDS_SQLDriverConnect(
 
     dbc->allow_interactive_auth = (DriverCompletion != SQL_DRIVER_NOPROMPT) || MapUtils::GetBooleanValue(dbc->conn_attr, KEY_SSO_ALLOW_INTERACTIVE, false);
 
-    ret = RDS_InitializeConnection(dbc, conn_str_utf8);
+    std::optional<std::map<std::string, std::string>> conn_attr_as_set;
+    ret = RDS_InitializeConnection(dbc, conn_str_utf8, &conn_attr_as_set);
     // Connect if initialization successful
     if (SQL_SUCCEEDED(ret)) {
         // Pass SQL_DRIVER_NOPROMPT to base driver, otherwise base driver may show its own dialog box when it's not needed.
@@ -1165,6 +1245,7 @@ SQLRETURN RDS_SQLDriverConnect(
     if (SQL_SUCCEEDED(ret)) {
         dbc->plugin_service->SetCurrentHostInfo(dbc->plugin_service->GetHostListProvider()->GetConnectionInfo(dbc));
     }
+    RestoreConnAttr(dbc, conn_attr_as_set);
 
     conn_out_str_utf8 = ConnectionStringHelper::RemoveInternalWrapperKeys(conn_out_str_utf8);
 
@@ -1291,6 +1372,9 @@ SQLRETURN RDS_SQLExecDirect(
         stmt->err = std::make_unique<ErrInfo>("SQLExecDirect - Invalid string or buffer length", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
         return SQL_ERROR;
     }
+
+    // A direct execute replaces any prepared statement on the handle.
+    stmt->prepared_text.clear();
 
     SQLTCHAR* stmt_text = StatementText;
 #if UNICODE
@@ -2164,6 +2248,11 @@ SQLRETURN RDS_SQLGetInfo(
     if (!char_value) {
         {
             const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+            if (dbc->plugin_head) {
+                if (const auto answer = dbc->plugin_head->TryGetInfo(dbc, InfoType, InfoValuePtr, BufferLength, StringLengthPtr)) {
+                    return *answer;
+                }
+            }
             if (dbc->wrapped_dbc) {
                 const ENV* env = dbc->env;
                 ClearError(dbc);
@@ -2404,6 +2493,9 @@ SQLRETURN RDS_SQLPrepare(
 
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
+    // Kept for SQLExecute, which passes no text down the plugin chain: what the base driver prepared, TextLength
+    // characters unless that is SQL_NTS, and never past a NUL.
+    stmt->prepared_text.clear();
     if (!HasWrappedHandle(stmt)) {
         return SQL_INVALID_HANDLE;
     }
@@ -2416,7 +2508,16 @@ SQLRETURN RDS_SQLPrepare(
             stmt_converted.tchar_ptr,
             TextLength
     );
-    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    if (SQL_SUCCEEDED(ret) && StatementText != nullptr && dbc->keep_prepared_text) {
+#if UNICODE
+        stmt->prepared_text = ConvertUserAppToUTF8(odbc_helper->GetUse4BytesUserApp(), StatementText, TextLength);
+#else
+        const char* text = reinterpret_cast<const char*>(StatementText);
+        stmt->prepared_text = TextLength == SQL_NTS ? std::string(text) : std::string(text, strnlen(text, static_cast<size_t>(TextLength)));
+#endif
+    }
+    return ret;
 }
 
 SQLRETURN RDS_SQLPrimaryKeys(
@@ -2663,6 +2764,12 @@ SQLRETURN RDS_SQLSetStmtAttr(
             break;
     }
 
+    if (dbc->plugin_head) {
+        if (const auto answer = dbc->plugin_head->TrySetStmtAttr(stmt, Attribute, ValuePtr, StringLength)) {
+            return *answer;
+        }
+    }
+
     if (stmt->wrapped_stmt) {
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtAttr>(env->driver_lib_loader, RdsFuncNames::SetStmtAttr,
             stmt->wrapped_stmt, Attribute, ValuePtr, StringLength
@@ -2849,7 +2956,8 @@ SQLRETURN RDS_SQLTables(
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
 
-SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
+SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str,
+    std::optional<std::map<std::string, std::string>>* conn_attr_as_set)
 {
     ENV* env = dbc->env;
 
@@ -2880,6 +2988,16 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
         LOG(ERROR) << invalid_message;
         ClearError(dbc);
         dbc->err = std::make_unique<ErrInfo>(invalid_message, WARN_INVALID_CONNECTION_STRING_ATTRIBUTE);
+        return SQL_ERROR;
+    }
+
+    // From here an Aurora DSQL connect changes conn_attr for itself only (the cluster ID expansion, the plugins'
+    // defaults); the caller puts this copy back once it ends.
+    if (conn_attr_as_set && DsqlConnectionValidator::IsDsqlTarget(dbc->conn_attr)) {
+        *conn_attr_as_set = dbc->conn_attr;
+    }
+    // Before the base driver is loaded, so a rejected first connect creates no plugin service or chain.
+    if (!DsqlConnectionValidator::CheckSettings(dbc)) {
         return SQL_ERROR;
     }
 
@@ -2977,6 +3095,7 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
         // Plugin Builder
         if (!dbc->plugin_head) {
             std::shared_ptr<BasePlugin> plugin_head = std::make_shared<DefaultPlugin>(dbc);
+            plugin_head = DsqlCompatibilityPlugin::AddToChain(dbc, plugin_head);
 
             // Auth Plugins
             if (dbc->conn_attr.contains(KEY_AUTH_TYPE)) {
@@ -2996,6 +3115,9 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
                             break;
                         case AuthType::AWS_SSO:
                             plugin_head = std::make_shared<AwsSsoAuthPlugin>(dbc, plugin_head);
+                            break;
+                        case AuthType::DSQL:
+                            plugin_head = std::make_shared<DsqlAuthPlugin>(dbc, plugin_head);
                             break;
                         case AuthType::DATABASE:
                         case AuthType::INVALID:
@@ -3054,6 +3176,13 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str)
                 && dbc->conn_attr.at(KEY_ENABLE_BLUE_GREEN) == VALUE_BOOL_TRUE)
             {
                 plugin_head = std::make_shared<BlueGreenPlugin>(dbc, plugin_head);
+            }
+
+            // Aurora DSQL OCC retry, outermost: a retry runs the rest of the chain again.
+            if (dbc->conn_attr.contains(KEY_ENABLE_OCC_RETRY)
+                && dbc->conn_attr.at(KEY_ENABLE_OCC_RETRY) == VALUE_BOOL_TRUE)
+            {
+                plugin_head = std::make_shared<DsqlOccRetryPlugin>(dbc, plugin_head);
             }
 
             // Finalize and track in DBC

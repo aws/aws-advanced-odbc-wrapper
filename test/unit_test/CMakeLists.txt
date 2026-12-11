@@ -27,6 +27,7 @@ set(TEST_UTILITIES
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_mock_objects.h
     ${CMAKE_CURRENT_SOURCE_DIR}/limitless_mock_objects.h
     ${CMAKE_CURRENT_SOURCE_DIR}/rw_splitting_mock_objects.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/scoped_env_vars.h
 )
 
 set(TEST_SUITE
@@ -45,6 +46,11 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_service_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/default_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsql_auth_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsql_auth_provider_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsql_compatibility_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsql_connection_validator_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsql_occ_retry_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/iam_auth_plugin_test.cpp
@@ -62,10 +68,12 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/rds_strings_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/round_robin_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/secrets_manager_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/secure_wipe_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/simple_read_write_splitting_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sliding_cache_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sql_query_analyzer_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sso_browser_login_util_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/transaction_tracking_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/error_handling_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/html_util_test.cpp

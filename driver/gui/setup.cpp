@@ -51,7 +51,8 @@ enum TabSelection {
     CUSTOM_ENDPOINT,
     AURORA_INITIAL_CONNECTION_STRATEGY,
     BLUE_GREEN,
-    RW_SPLITTING
+    RW_SPLITTING,
+    DSQL_SETTINGS
 };
 
 enum AuthModeSelection {
@@ -60,7 +61,8 @@ enum AuthModeSelection {
     SECRETS_MANAGER,
     ADFS,
     OKTA,
-    AWS_SSO_MODE
+    AWS_SSO_MODE,
+    DSQL_MODE
 };
 
 enum RwSplitModeSelection {
@@ -256,13 +258,27 @@ const std::map<std::string, std::pair<int, ControlType>> SRW_SPLITTING_KEYS = {
     {KEY_SRW_CONN_INTERVAL_MS, {IDC_SRW_CONN_INTERVAL, EDIT_TEXT}}
 };
 
+const std::map<std::string, std::pair<int, ControlType>> OCC_RETRY_KEYS = {
+    {KEY_ENABLE_OCC_RETRY, {IDC_ENABLE_OCC_RETRY, CHECK}},
+    {KEY_OCC_MAX_RETRIES, {IDC_OCC_MAX_RETRIES, EDIT_TEXT}},
+    {KEY_OCC_BASE_DELAY_MS, {IDC_OCC_BASE_DELAY, EDIT_TEXT}},
+    {KEY_OCC_MAX_DELAY_MS, {IDC_OCC_MAX_DELAY, EDIT_TEXT}},
+    {KEY_OCC_JITTER_FACTOR, {IDC_OCC_JITTER_FACTOR, EDIT_TEXT}}
+};
+
+// Not under the OCC retry check box: the lifetime applies whether or not OCC retry is on.
+const std::map<std::string, std::pair<int, ControlType>> CONNECTION_LIFETIME_KEYS = {
+    {KEY_MAX_CONNECTION_LIFETIME, {IDC_MAX_CONNECTION_LIFETIME, EDIT_TEXT}}
+};
+
 const std::vector<std::pair<std::string, std::string>> AWS_AUTH_MODES = {
     {"Database", ""},
     {"IAM", VALUE_AUTH_IAM},
     {"Secrets Manager", VALUE_AUTH_SECRETS},
     {"ADFS", VALUE_AUTH_ADFS},
     {"OKTA", VALUE_AUTH_OKTA},
-    {"AWS SSO", VALUE_AUTH_SSO}
+    {"AWS SSO", VALUE_AUTH_SSO},
+    {"Aurora DSQL", VALUE_AUTH_DSQL}
 };
 
 const std::vector<std::pair<std::string, std::string>> FAILOVER_MODES = {
@@ -292,6 +308,7 @@ const std::vector<std::pair<std::string, std::string>> DB_DIALECTS = {
     {"Aurora MySQL", VALUE_DB_DIALECT_AURORA_MYSQL},
     {"Multi-AZ PostgreSQL", VALUE_DB_DIALECT_MULTI_AZ_PG},
     {"Multi-AZ MySQL", VALUE_DB_DIALECT_MULTI_AZ_MYSQL},
+    {"Aurora DSQL", VALUE_DB_DIALECT_AURORA_DSQL},
 };
 
 const std::vector<std::pair<std::string, std::string>> MFA_TYPES = {
@@ -328,6 +345,7 @@ HWND custom_endpoint_tab;
 HWND aurora_initial_connection_strategy_tab;
 HWND blue_green_tab;
 HWND rw_splitting_tab;
+HWND dsql_settings_tab;
 HWND main_win;
 
 std::string driver;
@@ -634,6 +652,20 @@ std::string GetDsn(bool test_conn)
         }
     }
 
+    for (const auto& keys : OCC_RETRY_KEYS) {
+        value = GetControlValue(dsql_settings_tab, keys.second);
+        if (!value.empty()) {
+            conn_str = AddKeyToConnectionString(conn_str, keys.first, value, test_conn);
+        }
+    }
+
+    for (const auto& keys : CONNECTION_LIFETIME_KEYS) {
+        value = GetControlValue(dsql_settings_tab, keys.second);
+        if (!value.empty()) {
+            conn_str = AddKeyToConnectionString(conn_str, keys.first, value, test_conn);
+        }
+    }
+
     conn_str = AddKeyToConnectionString(conn_str, KEY_RDS_TEST_CONN, VALUE_BOOL_TRUE, test_conn);
 
     return conn_str;
@@ -772,6 +804,12 @@ bool SaveDsn()
             }
             for (const auto& keys : SRW_SPLITTING_KEYS) {
                 SaveKey(dsn.c_str(), keys.first.c_str(), GetControlValue(rw_splitting_tab, keys.second).c_str());
+            }
+            for (const auto& keys : OCC_RETRY_KEYS) {
+                SaveKey(dsn.c_str(), keys.first.c_str(), GetControlValue(dsql_settings_tab, keys.second).c_str());
+            }
+            for (const auto& keys : CONNECTION_LIFETIME_KEYS) {
+                SaveKey(dsn.c_str(), keys.first.c_str(), GetControlValue(dsql_settings_tab, keys.second).c_str());
             }
         } catch (const std::runtime_error e) {
             MessageBox(main_win, _T("Failed to save DSN"), _T("Save DSN"), MB_OK);
@@ -1133,6 +1171,63 @@ BOOL RwSplitDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     return false;
 }
 
+void HandleEnableOccRetry(HWND hwnd) {
+    HWND check_box = GetDlgItem(hwnd, IDC_ENABLE_OCC_RETRY);
+    LRESULT state = Button_GetCheck(check_box);
+    bool show_all = false;
+    if (state == BST_CHECKED) {
+        show_all = true;
+    }
+
+    for (const auto& keys : OCC_RETRY_KEYS) {
+        if (keys.first != KEY_ENABLE_OCC_RETRY) {
+            HWND ctrl = GetDlgItem(hwnd, keys.second.first);
+            EnableWindow(ctrl, (show_all) ? TRUE : FALSE);
+        }
+    }
+}
+
+void HandleDsqlSettingsInteraction(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
+{
+    switch (id) {
+        case IDC_ENABLE_OCC_RETRY:
+            HandleEnableOccRetry(hwnd);
+            break;
+        default:
+            break;
+    }
+}
+
+BOOL DsqlSettingsTabInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
+{
+    for (const auto& keys : OCC_RETRY_KEYS) {
+        if (keys.second.second == CHECK) {
+            SetInitialCheckBoxValue(hwnd, keys.second.first, keys.first);
+        } else {
+            SetInitialEditTextValue(hwnd, keys.second.first, keys.first, "");
+        }
+    }
+    for (const auto& keys : CONNECTION_LIFETIME_KEYS) {
+        SetInitialEditTextValue(hwnd, keys.second.first, keys.first, "");
+    }
+
+    HandleEnableOccRetry(hwnd);
+
+    return false;
+}
+
+BOOL DsqlSettingsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg) {
+        HANDLE_MSG(hwnd, WM_INITDIALOG, DsqlSettingsTabInit);
+        HANDLE_MSG(hwnd, WM_COMMAND, HandleDsqlSettingsInteraction);
+        default:
+            break;
+    }
+
+    return false;
+}
+
 void HandleEnableFailover(HWND hwnd) {
     HWND check_box = GetDlgItem(hwnd, IDC_ENABLE_FAILOVER);
     LRESULT state = Button_GetCheck(check_box);
@@ -1230,6 +1325,9 @@ namespace {
                 return SSO_KEYS.contains(key)
                     || key == KEY_REGION || key == KEY_TOKEN_EXPIRATION
                     || key == KEY_IAM_HOST || key == KEY_IAM_PORT || key == KEY_EXTRA_URL_ENCODE;
+            case DSQL_MODE:
+                // The token is signed for IAM_HOST (default SERVER) but not the port, and needs no extra URL encoding.
+                return key == KEY_REGION || key == KEY_TOKEN_EXPIRATION || key == KEY_IAM_HOST;
             default:
                 return true;
         }
@@ -1370,6 +1468,7 @@ void OnSelChange(HWND hwnd)
     ShowWindow(aurora_initial_connection_strategy_tab, (selection == AURORA_INITIAL_CONNECTION_STRATEGY) ? SW_SHOW : SW_HIDE);
     ShowWindow(blue_green_tab, (selection == BLUE_GREEN) ? SW_SHOW : SW_HIDE);
     ShowWindow(rw_splitting_tab, (selection == RW_SPLITTING) ? SW_SHOW : SW_HIDE);
+    ShowWindow(dsql_settings_tab, (selection == DSQL_SETTINGS) ? SW_SHOW : SW_HIDE);
 }
 
 BOOL FormMainInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
@@ -1382,6 +1481,7 @@ BOOL FormMainInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
     aurora_initial_connection_strategy_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_AURORA_INITIAL_CONNECTION_STRATEGY), tab_control, (DLGPROC)AuroraInitialConnectionStrategyDlgProc);
     blue_green_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_BLUE_GREEN), tab_control, (DLGPROC)BlueGreenDlgProc);
     rw_splitting_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_RW_SPLITTING), tab_control, (DLGPROC)RwSplitDlgProc);
+    dsql_settings_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_DSQL_SETTINGS), tab_control, (DLGPROC)DsqlSettingsDlgProc);
 
     if (driver_connect) {
         HWND dsn_text = GetDlgItem(hwnd, IDC_DSN_NAME);
@@ -1413,6 +1513,7 @@ BOOL FormMainInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
     AddTabToTabControl("Aurora Initial Connection Strategy", tab_control, AURORA_INITIAL_CONNECTION_STRATEGY);
     AddTabToTabControl("Blue Green", tab_control, BLUE_GREEN);
     AddTabToTabControl("Read/Write Splitting", tab_control, RW_SPLITTING);
+    AddTabToTabControl("Aurora DSQL", tab_control, DSQL_SETTINGS);
 
     SendMessage(tab_control, TCM_SETCURSEL, 0, 0);
     OnSelChange(hwnd);
