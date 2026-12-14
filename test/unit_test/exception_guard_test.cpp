@@ -22,27 +22,27 @@
 #include "../../driver/util/thread_guard.h"
 
 TEST(ExceptionGuardTest, ReturnsFunctionResultWhenNothingThrown) {
-    EXPECT_EQ(SQL_SUCCESS, odbcapi_guard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { return SQL_SUCCESS; }));
+    EXPECT_EQ(SQL_SUCCESS, OdbcApiGuard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { return SQL_SUCCESS; }));
 }
 
 TEST(ExceptionGuardTest, StdExceptionBecomesSqlError) {
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { throw std::runtime_error("boom"); }));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { throw std::runtime_error("boom"); }));
 }
 
 TEST(ExceptionGuardTest, NonStdExceptionBecomesSqlError) {
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { throw 42; }));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCall<void>("Test", static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { throw 42; }));
 }
 
 TEST(ExceptionGuardTest, RecordsDiagnosticOnHandle) {
     STMT stmt;
-    const SQLRETURN rc = odbcapi_guard::GuardedCall<STMT>("Test", static_cast<SQLHANDLE>(&stmt), []() -> SQLRETURN { throw std::runtime_error("boom"); });
+    const SQLRETURN rc = OdbcApiGuard::GuardedCall<STMT>("Test", static_cast<SQLHANDLE>(&stmt), []() -> SQLRETURN { throw std::runtime_error("boom"); });
     EXPECT_EQ(SQL_ERROR, rc);
     EXPECT_NE(nullptr, stmt.err);
 }
 
 TEST(ExceptionGuardTest, NullHandleDoesNotCrash) {
     STMT* stmt = nullptr;
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCall<STMT>("Test", static_cast<SQLHANDLE>(stmt), []() -> SQLRETURN { throw std::runtime_error("boom"); }));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCall<STMT>("Test", static_cast<SQLHANDLE>(stmt), []() -> SQLRETURN { throw std::runtime_error("boom"); }));
 }
 
 TEST(ThreadGuardTest, ReportsSuccess) {
@@ -68,10 +68,10 @@ TEST(ExceptionGuardTest, ByTypeRecordsDiagnosticOnRuntimeHandleType) {
     STMT stmt;
     DESC desc;
     auto boom = []() -> SQLRETURN { throw std::runtime_error("boom"); };
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_ENV, static_cast<SQLHANDLE>(&env), boom));
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_DBC, static_cast<SQLHANDLE>(&dbc), boom));
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(&stmt), boom));
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_DESC, static_cast<SQLHANDLE>(&desc), boom));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCallByType("Test", SQL_HANDLE_ENV, static_cast<SQLHANDLE>(&env), boom));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCallByType("Test", SQL_HANDLE_DBC, static_cast<SQLHANDLE>(&dbc), boom));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(&stmt), boom));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCallByType("Test", SQL_HANDLE_DESC, static_cast<SQLHANDLE>(&desc), boom));
     EXPECT_NE(nullptr, env.err);
     EXPECT_NE(nullptr, dbc.err);
     EXPECT_NE(nullptr, stmt.err);
@@ -80,10 +80,10 @@ TEST(ExceptionGuardTest, ByTypeRecordsDiagnosticOnRuntimeHandleType) {
 
 TEST(ExceptionGuardTest, ByTypeIgnoresUnknownTypeAndNullHandle) {
     auto boom = []() -> SQLRETURN { throw 42; };
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", 0, static_cast<SQLHANDLE>(nullptr), boom));
-    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(nullptr), boom));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCallByType("Test", 0, static_cast<SQLHANDLE>(nullptr), boom));
+    EXPECT_EQ(SQL_ERROR, OdbcApiGuard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(nullptr), boom));
 }
 
 TEST(ExceptionGuardTest, ByTypeReturnsFunctionResultWhenNothingThrown) {
-    EXPECT_EQ(SQL_SUCCESS, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { return SQL_SUCCESS; }));
+    EXPECT_EQ(SQL_SUCCESS, OdbcApiGuard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { return SQL_SUCCESS; }));
 }

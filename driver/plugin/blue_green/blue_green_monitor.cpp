@@ -26,8 +26,8 @@
 
 #include <algorithm>
 
-#include "../../util/windows_headers.h"
 #include "../../util/thread_guard.h"
+#include "../../util/windows_headers.h"
 
 #ifdef _WIN32
     #include <stdio.h>
@@ -140,7 +140,7 @@ bool BlueGreenMonitor::IsStop() {
 }
 
 void BlueGreenMonitor::Run() {
-    RunGuarded("Blue/Green Monitor", [this]() {
+    RunGuarded("Blue/Green Monitor", [this] {
         while (class_running_.load()) {
             const std::lock_guard<std::mutex> lock_guard(hdbc_mutex_);
             if (!class_running_.load()) {
@@ -149,8 +149,8 @@ void BlueGreenMonitor::Run() {
             }
 
             // One failed iteration must not end monitoring; log it and retry after the delay.
-            RunGuarded("Blue/Green Monitor iteration", [this]() { this->RunIteration(); });
-            RunGuarded("Blue/Green Monitor delay", [this]() {
+            RunGuarded("Blue/Green Monitor iteration", [this] { this->RunIteration(); });
+            RunGuarded("Blue/Green Monitor delay", [this] {
                 const BlueGreenIntervalRate rate = this->in_panic_mode_ ? BlueGreenIntervalRate::HIGH : this->interval_rate_.load();
                 const std::chrono::milliseconds delay_ms = check_interval_map_.contains(rate) ?
                     check_interval_map_.at(rate) : DEFAULT_INTERVAL_MS;

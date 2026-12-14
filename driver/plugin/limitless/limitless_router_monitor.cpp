@@ -30,9 +30,9 @@
 #include "../../util/logger_wrapper.h"
 #include "../../util/odbc_helper.h"
 #include "../../util/rds_lib_loader.h"
+#include "../../util/thread_guard.h"
 #include "../base_plugin.h"
 #include "limitless_query_helper.h"
-#include "../../util/thread_guard.h"
 
 LimitlessRouterMonitor::LimitlessRouterMonitor(
     std::shared_ptr<BasePlugin> plugin_head,
@@ -139,7 +139,7 @@ void LimitlessRouterMonitor::Run(SQLHENV henv, SQLHDBC conn, const std::map<std:
     do {
         // One failed iteration must not end monitoring; log it and retry next interval.
         bool keep_running = true;
-        RunGuarded("Limitless Router Monitor", [&]() {
+        RunGuarded("Limitless Router Monitor", [&] {
             keep_running = this->MonitorIteration(henv, conn, conn_attr, host_port);
         });
         if (!keep_running) {
@@ -147,7 +147,7 @@ void LimitlessRouterMonitor::Run(SQLHENV henv, SQLHDBC conn, const std::map<std:
         }
     } while (!this->stopped_);
 
-    RunGuarded("Limitless Router Monitor cleanup", [&]() {
+    RunGuarded("Limitless Router Monitor cleanup", [&] {
         if (conn != SQL_NULL_HANDLE) {
             odbc_helper_->DisconnectAndFree(&conn);
             conn = SQL_NULL_HANDLE;

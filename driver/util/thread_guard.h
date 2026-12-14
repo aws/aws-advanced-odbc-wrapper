@@ -31,14 +31,14 @@ bool RunGuarded(const char* context, Fn&& fn) noexcept {
     } catch (const std::exception& ex) {
         try {
             LOG(ERROR) << context << " encountered error: " << ex.what();
-        } catch (...) {
-            // Logging must not throw out of a thread entry point.
+        } catch (...) {  // NOLINT(bugprone-empty-catch): last resort, logging must never throw out of a thread entry point
+            // Nothing more can be done.
         }
     } catch (...) {
         try {
             LOG(ERROR) << context << " encountered an unknown error";
-        } catch (...) {
-            // Logging must not throw out of a thread entry point.
+        } catch (...) {  // NOLINT(bugprone-empty-catch): last resort, logging must never throw out of a thread entry point
+            // Nothing more can be done.
         }
     }
     return false;

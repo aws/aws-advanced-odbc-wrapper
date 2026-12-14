@@ -231,7 +231,7 @@ SQLRETURN SQL_API SQLAllocConnect(
     SQLHENV        EnvironmentHandle,
     SQLHDBC *      ConnectionHandle)
 {
-    return odbcapi_guard::GuardedCall<ENV>("SQLAllocConnect", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<ENV>("SQLAllocConnect", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLAllocConnect";
         return RDS_AllocDbc(EnvironmentHandle, ConnectionHandle);
     });
@@ -240,7 +240,7 @@ SQLRETURN SQL_API SQLAllocConnect(
 SQLRETURN SQL_API SQLAllocEnv(
     SQLHENV *      EnvironmentHandle)
 {
-    return odbcapi_guard::GuardedCall<void>("SQLAllocEnv", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<void>("SQLAllocEnv", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLAllocEnv";
         return RDS_AllocEnv(EnvironmentHandle);
     });
@@ -258,7 +258,7 @@ SQLRETURN SQL_API SQLAllocHandle(
     } else if (HandleType == SQL_HANDLE_STMT || HandleType == SQL_HANDLE_DESC) {
         diag_handle_type = SQL_HANDLE_DBC;
     }
-    return odbcapi_guard::GuardedCallByType("SQLAllocHandle", diag_handle_type, InputHandle, [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCallByType("SQLAllocHandle", diag_handle_type, InputHandle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLAllocHandle";
         SQLRETURN ret = SQL_ERROR;
         switch (HandleType) {
@@ -285,7 +285,7 @@ SQLRETURN SQL_API SQLAllocStmt(
     SQLHDBC        ConnectionHandle,
     SQLHSTMT *     StatementHandle)
 {
-    return odbcapi_guard::GuardedCall<DBC>("SQLAllocStmt", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<DBC>("SQLAllocStmt", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLAllocStmt";
         return RDS_AllocStmt(ConnectionHandle, StatementHandle);
     });
@@ -299,7 +299,7 @@ SQLRETURN SQL_API SQLBindCol(
     SQLLEN         BufferLength,
     SQLLEN *       StrLen_or_IndPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLBindCol", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLBindCol", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLBindCol";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -373,7 +373,7 @@ SQLRETURN SQL_API SQLBindParameter(
     SQLLEN         BufferLength,
     SQLLEN *       StrLen_or_IndPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLBindParameter", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLBindParameter", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLBindParameter";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -487,7 +487,7 @@ SQLRETURN SQL_API SQLBulkOperations(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT    Operation)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLBulkOperations", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLBulkOperations", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLBulkOperations";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -512,7 +512,7 @@ SQLRETURN SQL_API SQLBulkOperations(
 SQLRETURN SQL_API SQLCancel(
     SQLHSTMT       StatementHandle)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLCancel", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLCancel", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancel";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -537,7 +537,7 @@ SQLRETURN SQL_API SQLCancelHandle(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle)
 {
-    return odbcapi_guard::GuardedCallByType("SQLCancelHandle", HandleType, Handle, [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCallByType("SQLCancelHandle", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancelHandle";
         DESC* desc;
         STMT* stmt;
@@ -615,7 +615,7 @@ SQLRETURN SQL_API SQLCancelHandle(
 SQLRETURN SQL_API SQLCloseCursor(
     SQLHSTMT       StatementHandle)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLCloseCursor", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLCloseCursor", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCloseCursor";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -646,7 +646,7 @@ SQLRETURN SQL_API SQLCompleteAsync(
     SQLHANDLE     Handle,
     RETCODE *     AsyncRetCodePtr)
 {
-    return odbcapi_guard::GuardedCallByType("SQLCompleteAsync", HandleType, Handle, [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCallByType("SQLCompleteAsync", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCompleteAsync";
         switch (HandleType) {
             case SQL_HANDLE_DBC:
@@ -685,7 +685,7 @@ SQLRETURN SQL_API SQLCopyDesc(
     SQLHDESC       SourceDescHandle,
     SQLHDESC       TargetDescHandle)
 {
-    return odbcapi_guard::GuardedCall<DESC>("SQLCopyDesc", static_cast<SQLHANDLE>(SourceDescHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<DESC>("SQLCopyDesc", static_cast<SQLHANDLE>(SourceDescHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCopyDesc";
         if (!HasEnvAccess<DESC>(SourceDescHandle)) {
             return SQL_INVALID_HANDLE;
@@ -730,7 +730,7 @@ SQLRETURN SQL_API SQLDescribeParam(
     SQLSMALLINT * DecimalDigitsPtr,
     SQLSMALLINT * NullablePtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLDescribeParam", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLDescribeParam", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLDescribeParam";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -755,7 +755,7 @@ SQLRETURN SQL_API SQLDescribeParam(
 SQLRETURN SQL_API SQLDisconnect(
     SQLHDBC        ConnectionHandle)
 {
-    return odbcapi_guard::GuardedCall<DBC>("SQLDisconnect", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<DBC>("SQLDisconnect", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLDisconnect";
         SQLRETURN ret = SQL_ERROR;
         if (!HasEnvAccess<DBC>(ConnectionHandle)) {
@@ -804,7 +804,7 @@ SQLRETURN SQL_API SQLEndTran(
     SQLHANDLE      Handle,
     SQLSMALLINT    CompletionType)
 {
-    return odbcapi_guard::GuardedCallByType("SQLEndTran", HandleType, Handle, [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCallByType("SQLEndTran", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLEndTran";
         return RDS_SQLEndTran(HandleType, Handle, CompletionType);
     });
@@ -813,7 +813,7 @@ SQLRETURN SQL_API SQLEndTran(
 SQLRETURN SQL_API SQLExecute(
     SQLHSTMT       StatementHandle)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLExecute", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLExecute", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLExecute";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -854,7 +854,7 @@ SQLRETURN SQL_API SQLExtendedFetch(
     SQLULEN *      RowCountPtr,
     SQLUSMALLINT * RowStatusArray)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLExtendedFetch", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLExtendedFetch", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLExtendedFetch";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -886,7 +886,7 @@ SQLRETURN SQL_API SQLExtendedFetch(
 SQLRETURN SQL_API SQLFetch(
     SQLHSTMT        StatementHandle)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLFetch", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLFetch", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFetch";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -920,7 +920,7 @@ SQLRETURN SQL_API SQLFetchScroll(
     SQLSMALLINT    FetchOrientation,
     SQLLEN         FetchOffset)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLFetchScroll", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLFetchScroll", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFetchScroll";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -952,7 +952,7 @@ SQLRETURN SQL_API SQLFetchScroll(
 SQLRETURN SQL_API SQLFreeConnect(
     SQLHDBC        ConnectionHandle)
 {
-    return odbcapi_guard::GuardedCall<DBC>("SQLFreeConnect", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<DBC>("SQLFreeConnect", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFreeConnect";
         return RDS_FreeConnect(ConnectionHandle);
     });
@@ -961,7 +961,7 @@ SQLRETURN SQL_API SQLFreeConnect(
 SQLRETURN SQL_API SQLFreeEnv(
     SQLHENV        EnvironmentHandle)
 {
-    return odbcapi_guard::GuardedCall<ENV>("SQLFreeEnv", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<ENV>("SQLFreeEnv", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFreeEnv";
         return RDS_FreeEnv(EnvironmentHandle);
     });
@@ -973,7 +973,7 @@ SQLRETURN SQL_API SQLFreeHandle(
 {
     // Safe to record on the handle: each RDS_Free* helper deletes it as its last step,
     // so an exception can only escape while the handle is still alive.
-    return odbcapi_guard::GuardedCallByType("SQLFreeHandle", HandleType, Handle, [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCallByType("SQLFreeHandle", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFreeHandle";
         SQLRETURN ret = SQL_ERROR;
         switch (HandleType) {
@@ -1001,7 +1001,7 @@ SQLRETURN SQL_API SQLFreeStmt(
     SQLHSTMT       StatementHandle,
     SQLUSMALLINT   Option)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLFreeStmt", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLFreeStmt", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFreeStmt";
         return RDS_FreeStmt(StatementHandle, Option);
     });
@@ -1015,7 +1015,7 @@ SQLRETURN SQL_API SQLGetData(
     SQLLEN        BufferLength,
     SQLLEN *      StrLen_or_IndPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLGetData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLGetData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLGetData";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1083,7 +1083,7 @@ SQLRETURN SQL_API SQLGetEnvAttr(
     SQLINTEGER     BufferLength,
     SQLINTEGER *   StringLengthPtr)
 {
-    return odbcapi_guard::GuardedCall<ENV>("SQLGetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<ENV>("SQLGetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLGetEnvAttr";
         if (!HasEnvAccess<ENV>(EnvironmentHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1120,7 +1120,7 @@ SQLRETURN SQL_API SQLGetFunctions(
     SQLUSMALLINT   FunctionId,
     SQLUSMALLINT * SupportedPtr)
 {
-    return odbcapi_guard::GuardedCall<DBC>("SQLGetFunctions", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<DBC>("SQLGetFunctions", static_cast<SQLHANDLE>(ConnectionHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLGetFunctions";
         DBC* dbc = static_cast<DBC*>(ConnectionHandle);
         SQLRETURN ret = SQL_ERROR;
@@ -1156,7 +1156,7 @@ SQLRETURN SQL_API SQLGetStmtOption(
     SQLUSMALLINT   Attribute,
     SQLPOINTER     ValuePtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLGetStmtOption", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLGetStmtOption", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLGetStmtOption";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1180,7 +1180,7 @@ SQLRETURN SQL_API SQLGetStmtOption(
 SQLRETURN SQL_API SQLMoreResults(
     SQLHSTMT       StatementHandle)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLMoreResults", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLMoreResults", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLMoreResults";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1206,7 +1206,7 @@ SQLRETURN SQL_API SQLNumParams(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT *  ParameterCountPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLNumParams", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLNumParams", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLNumParams";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1232,7 +1232,7 @@ SQLRETURN SQL_API SQLNumResultCols(
     SQLHSTMT       StatementHandle,
     SQLSMALLINT *  ColumnCountPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLNumResultCols", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLNumResultCols", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLNumResultCols";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1258,7 +1258,7 @@ SQLRETURN SQL_API SQLParamData(
     SQLHSTMT       StatementHandle,
     SQLPOINTER *   ValuePtrPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLParamData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLParamData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLParamData";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1304,7 +1304,7 @@ SQLRETURN SQL_API SQLParamOptions(
     SQLULEN        Crow,
     SQLULEN *      FetchOffsetPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLParamOptions", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLParamOptions", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLParamOptions";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1330,7 +1330,7 @@ SQLRETURN SQL_API SQLPutData(
     SQLPOINTER     DataPtr,
     SQLLEN         StrLen_or_Ind)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLPutData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLPutData", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLPutData";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1404,7 +1404,7 @@ SQLRETURN SQL_API SQLRowCount(
     SQLHSTMT       StatementHandle,
     SQLLEN *       RowCountPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLRowCount", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLRowCount", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLRowCount";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1438,7 +1438,7 @@ SQLRETURN SQL_API SQLSetDescRec(
     SQLLEN *      StringLengthPtr,
     SQLLEN *      IndicatorPtr)
 {
-    return odbcapi_guard::GuardedCall<DESC>("SQLSetDescRec", static_cast<SQLHANDLE>(DescriptorHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<DESC>("SQLSetDescRec", static_cast<SQLHANDLE>(DescriptorHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLSetDescRec";
         if (!HasEnvAccess<DESC>(DescriptorHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1465,7 +1465,7 @@ SQLRETURN SQL_API SQLSetEnvAttr(
     SQLPOINTER     ValuePtr,
     SQLINTEGER     StringLength)
 {
-    return odbcapi_guard::GuardedCall<ENV>("SQLSetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<ENV>("SQLSetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLSetEnvAttr";
         return RDS_SQLSetEnvAttr(EnvironmentHandle, Attribute, ValuePtr, StringLength);
     });
@@ -1481,7 +1481,7 @@ SQLRETURN SQL_API SQLSetParam(
     SQLPOINTER     ParameterValuePtr,
     SQLLEN *       StrLen_or_IndPtr)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLSetParam", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLSetParam", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLSetParam";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1509,7 +1509,7 @@ SQLRETURN SQL_API SQLSetPos(
     SQLUSMALLINT   Operation,
     SQLUSMALLINT   LockType)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLSetPos", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLSetPos", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLSetPos";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1537,7 +1537,7 @@ SQLRETURN SQL_API SQLSetScrollOptions(
     SQLLEN         KeysetSize,
     SQLUSMALLINT   RowsetSize)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLSetScrollOptions", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLSetScrollOptions", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLSetScrollOptions";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1563,7 +1563,7 @@ SQLRETURN SQL_API SQLSetStmtOption(
     SQLUSMALLINT   Option,
     SQLULEN        Param)
 {
-    return odbcapi_guard::GuardedCall<STMT>("SQLSetStmtOption", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<STMT>("SQLSetStmtOption", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLSetStmtOption";
         if (!HasEnvAccess<STMT>(StatementHandle)) {
             return SQL_INVALID_HANDLE;
@@ -1589,7 +1589,7 @@ SQLRETURN SQL_API SQLTransact(
     SQLHDBC        ConnectionHandle,
     SQLUSMALLINT   CompletionType)
 {
-    return odbcapi_guard::GuardedCall<ENV>("SQLTransact", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
+    return OdbcApiGuard::GuardedCall<ENV>("SQLTransact", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLTransact";
         if (nullptr == EnvironmentHandle && nullptr == ConnectionHandle) {
             return SQL_INVALID_HANDLE;

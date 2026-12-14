@@ -170,12 +170,12 @@ void ClusterTopologyMonitor::StartMonitor() {
 void ClusterTopologyMonitor::Run() {
     // An error must not permanently end topology monitoring; restart the loop after a delay.
     while (is_running_.load()) {
-        if (RunGuarded("Cluster Topology Main Monitor", [this]() { this->MonitorLoop(); })) {
+        if (RunGuarded("Cluster Topology Main Monitor", [this] { this->MonitorLoop(); })) {
             break;
         }
-        RunGuarded("Cluster Topology Main Monitor delay", [this]() { this->DelayMainThread(false); });
+        RunGuarded("Cluster Topology Main Monitor delay", [this] { this->DelayMainThread(false); });
     }
-    RunGuarded("Cluster Topology Main Monitor cleanup", [this]() { node_monitoring_threads_.clear(); });
+    RunGuarded("Cluster Topology Main Monitor cleanup", [this] { node_monitoring_threads_.clear(); });
 }
 
 void ClusterTopologyMonitor::MonitorLoop() {
@@ -535,10 +535,10 @@ ClusterTopologyMonitor::NodeMonitoringThread::~NodeMonitoringThread() {
 }
 
 void ClusterTopologyMonitor::NodeMonitoringThread::Run() {
-    RunGuarded("Node Monitoring Thread", [this]() { this->MonitorLoop(); });
+    RunGuarded("Node Monitoring Thread", [this] { this->MonitorLoop(); });
 
     // Close any open connections / handles
-    RunGuarded("Node Monitoring Thread cleanup", [this]() {
+    RunGuarded("Node Monitoring Thread cleanup", [this] {
         if (hdbc_) {
             odbc_helper_->DisconnectAndFree(&hdbc_);
             hdbc_ = SQL_NULL_HDBC;

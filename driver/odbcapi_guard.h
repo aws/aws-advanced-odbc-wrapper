@@ -30,7 +30,7 @@
 // Every SQL* function body runs through GuardedCall, which converts any escaping
 // exception into SQL_ERROR and, when the handle is usable, a HY000 diagnostic record.
 
-namespace odbcapi_guard {
+namespace OdbcApiGuard {
 
 template <typename HandleT>
 void RecordError(SQLHANDLE handle, const char* message) noexcept {
@@ -39,16 +39,16 @@ void RecordError(SQLHANDLE handle, const char* message) noexcept {
         if (typed != nullptr) {
             typed->err = std::make_unique<ErrInfo>(message, ERR_GENERAL_ERROR);
         }
-    } catch (...) {
-        // Nothing more can be done; never throw out of the guard.
+    } catch (...) {  // NOLINT(bugprone-empty-catch): last resort, a diagnostic must never throw out of the guard
+        // Nothing more can be done.
     }
 }
 
 inline void LogException(const char* function, const char* what) noexcept {
     try {
         LOG(ERROR) << function << " caught exception: " << what;
-    } catch (...) {
-        // Logging must not throw either.
+    } catch (...) {  // NOLINT(bugprone-empty-catch): last resort, logging must never throw out of the guard
+        // Nothing more can be done.
     }
 }
 
@@ -105,10 +105,10 @@ SQLRETURN GuardedCallByType(const char* function, SQLSMALLINT handle_type, SQLHA
     return SQL_ERROR;
 }
 
-}  // namespace odbcapi_guard
+}  // namespace OdbcApiGuard
 
 // Usage:
-//   return odbcapi_guard::GuardedCall<ENV>("SQLFoo", static_cast<SQLHANDLE>(handle), [&]() -> SQLRETURN { ... });
+//   return OdbcApiGuard::GuardedCall<ENV>("SQLFoo", static_cast<SQLHANDLE>(handle), [&]() -> SQLRETURN { ... });
 // HandleT is ENV/DBC/STMT/DESC, or void when there is no handle to attach a diagnostic to.
 // Use GuardedCallByType when the handle type is a runtime argument.
 // This is deliberately a function call and not a macro: the lambda bodies contain

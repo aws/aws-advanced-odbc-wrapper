@@ -73,7 +73,7 @@ CustomEndpointMonitor::~CustomEndpointMonitor() {
 void CustomEndpointMonitor::Run() {
     // An error must not permanently end endpoint monitoring; rebuild the client and retry after a delay.
     while (is_running_.load()) {
-        if (RunGuarded("Custom Endpoint Monitor", [this]() { this->MonitorLoop(); })) {
+        if (RunGuarded("Custom Endpoint Monitor", [this] { this->MonitorLoop(); })) {
             break;
         }
         std::this_thread::sleep_for(refresh_rate_ms_);

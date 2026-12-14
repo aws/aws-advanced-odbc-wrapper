@@ -45,8 +45,8 @@ void WEBServer::LaunchServer()
 {
     // Create thread to launch the server to listen the incoming connection.
     // Waiting for the redirect response from the /oauth2/authorize.
-    thread_ = std::thread([this]() {
-        RunGuarded("WEB Server listener thread", [this]() { this->ListenerThread(); });
+    thread_ = std::thread([this] {
+        RunGuarded("WEB Server listener thread", [this] { this->ListenerThread(); });
     });
 }
 
