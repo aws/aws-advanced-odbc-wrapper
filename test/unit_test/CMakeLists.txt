@@ -55,6 +55,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/okta_auth_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/okta_saml_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin_service_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/put_data_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/random_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/read_write_splitting_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rds_lib_loader_test.cpp
