@@ -61,3 +61,29 @@ TEST(ThreadGuardTest, ThreadDoesNotTerminateOnException) {
     t.join();
     SUCCEED();
 }
+
+TEST(ExceptionGuardTest, ByTypeRecordsDiagnosticOnRuntimeHandleType) {
+    ENV env;
+    DBC dbc;
+    STMT stmt;
+    DESC desc;
+    auto boom = []() -> SQLRETURN { throw std::runtime_error("boom"); };
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_ENV, static_cast<SQLHANDLE>(&env), boom));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_DBC, static_cast<SQLHANDLE>(&dbc), boom));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(&stmt), boom));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_DESC, static_cast<SQLHANDLE>(&desc), boom));
+    EXPECT_NE(nullptr, env.err);
+    EXPECT_NE(nullptr, dbc.err);
+    EXPECT_NE(nullptr, stmt.err);
+    EXPECT_NE(nullptr, desc.err);
+}
+
+TEST(ExceptionGuardTest, ByTypeIgnoresUnknownTypeAndNullHandle) {
+    auto boom = []() -> SQLRETURN { throw 42; };
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", 0, static_cast<SQLHANDLE>(nullptr), boom));
+    EXPECT_EQ(SQL_ERROR, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(nullptr), boom));
+}
+
+TEST(ExceptionGuardTest, ByTypeReturnsFunctionResultWhenNothingThrown) {
+    EXPECT_EQ(SQL_SUCCESS, odbcapi_guard::GuardedCallByType("Test", SQL_HANDLE_STMT, static_cast<SQLHANDLE>(nullptr), []() -> SQLRETURN { return SQL_SUCCESS; }));
+}

@@ -251,7 +251,14 @@ SQLRETURN SQL_API SQLAllocHandle(
     SQLHANDLE      InputHandle,
     SQLHANDLE *    OutputHandlePtr)
 {
-    return odbcapi_guard::GuardedCall<void>("SQLAllocHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+    // The diagnostic belongs on the parent (input) handle. An ENV has no parent, and unknown types get none.
+    SQLSMALLINT diag_handle_type = 0;
+    if (HandleType == SQL_HANDLE_DBC) {
+        diag_handle_type = SQL_HANDLE_ENV;
+    } else if (HandleType == SQL_HANDLE_STMT || HandleType == SQL_HANDLE_DESC) {
+        diag_handle_type = SQL_HANDLE_DBC;
+    }
+    return odbcapi_guard::GuardedCallByType("SQLAllocHandle", diag_handle_type, InputHandle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLAllocHandle";
         SQLRETURN ret = SQL_ERROR;
         switch (HandleType) {
@@ -530,7 +537,7 @@ SQLRETURN SQL_API SQLCancelHandle(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle)
 {
-    return odbcapi_guard::GuardedCall<void>("SQLCancelHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+    return odbcapi_guard::GuardedCallByType("SQLCancelHandle", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancelHandle";
         DESC* desc;
         STMT* stmt;
@@ -639,7 +646,7 @@ SQLRETURN SQL_API SQLCompleteAsync(
     SQLHANDLE     Handle,
     RETCODE *     AsyncRetCodePtr)
 {
-    return odbcapi_guard::GuardedCall<void>("SQLCompleteAsync", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+    return odbcapi_guard::GuardedCallByType("SQLCompleteAsync", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCompleteAsync";
         switch (HandleType) {
             case SQL_HANDLE_DBC:
@@ -797,7 +804,7 @@ SQLRETURN SQL_API SQLEndTran(
     SQLHANDLE      Handle,
     SQLSMALLINT    CompletionType)
 {
-    return odbcapi_guard::GuardedCall<void>("SQLEndTran", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+    return odbcapi_guard::GuardedCallByType("SQLEndTran", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLEndTran";
         return RDS_SQLEndTran(HandleType, Handle, CompletionType);
     });
@@ -964,6 +971,8 @@ SQLRETURN SQL_API SQLFreeHandle(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle)
 {
+    // No diagnostic is recorded here: the handle may already be freed by the time an exception escapes,
+    // and writing to it would be a use-after-free.
     return odbcapi_guard::GuardedCall<void>("SQLFreeHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFreeHandle";
         SQLRETURN ret = SQL_ERROR;

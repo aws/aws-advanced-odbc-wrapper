@@ -70,11 +70,47 @@ SQLRETURN GuardedCall(const char* function, SQLHANDLE handle, Fn&& fn) noexcept 
     return SQL_ERROR;
 }
 
+// Records the diagnostic on whichever handle struct handle_type names. Unknown types are ignored.
+inline void RecordErrorByType(SQLSMALLINT handle_type, SQLHANDLE handle, const char* message) noexcept {
+    switch (handle_type) {
+        case SQL_HANDLE_ENV:
+            RecordError<ENV>(handle, message);
+            break;
+        case SQL_HANDLE_DBC:
+            RecordError<DBC>(handle, message);
+            break;
+        case SQL_HANDLE_STMT:
+            RecordError<STMT>(handle, message);
+            break;
+        case SQL_HANDLE_DESC:
+            RecordError<DESC>(handle, message);
+            break;
+        default:
+            break;
+    }
+}
+
+// For entry points that take a HandleType argument, so the handle struct is only known at runtime.
+// Pass the type of the handle that should carry the diagnostic (for SQLAllocHandle that is the parent).
+template <typename Fn>
+SQLRETURN GuardedCallByType(const char* function, SQLSMALLINT handle_type, SQLHANDLE handle, Fn&& fn) noexcept {
+    try {
+        return fn();
+    } catch (const std::exception& e) {
+        LogException(function, e.what());
+    } catch (...) {
+        LogException(function, "unknown exception");
+    }
+    RecordErrorByType(handle_type, handle, "Internal error: unexpected exception");
+    return SQL_ERROR;
+}
+
 }  // namespace odbcapi_guard
 
 // Usage:
 //   return odbcapi_guard::GuardedCall<ENV>("SQLFoo", static_cast<SQLHANDLE>(handle), [&]() -> SQLRETURN { ... });
 // HandleT is ENV/DBC/STMT/DESC, or void when there is no handle to attach a diagnostic to.
+// Use GuardedCallByType when the handle type is a runtime argument.
 // This is deliberately a function call and not a macro: the lambda bodies contain
 // preprocessor directives (#if UNICODE ...), which are undefined behavior inside macro
 // arguments and are rejected by MSVC.
