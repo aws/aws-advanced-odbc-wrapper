@@ -41,6 +41,8 @@ public:
     explicit OktaSamlUtil(const std::map<std::string, std::string> &connection_attributes);
     OktaSamlUtil(const std::map<std::string, std::string> &connection_attributes, const std::shared_ptr<Aws::Http::HttpClient> &http_client, const std::shared_ptr<Aws::STS::STSClient> &sts_client);
     std::string GetSamlAssertion() override;
+    std::string GetCacheKeyScope() override;
+    std::vector<std::string> GetCredentialsIdentity() override;
 
 private:
     std::string GetSessionToken();
@@ -65,6 +67,7 @@ private:
     std::string response_timeout_;
     // Resolved once in the constructor (browser mode only): the Okta SSO URL to open.
     std::string sso_url_;
+    std::string app_id_;
 
     static inline const std::regex SAML_RESPONSE_PATTERN = std::regex("<input name=\"SAMLResponse\".+value=\"(.+)\"/\\>");
 };

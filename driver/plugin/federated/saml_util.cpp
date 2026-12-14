@@ -14,6 +14,10 @@
 
 #include "saml_util.h"
 
+#include <aws/core/utils/Array.h>
+#include <aws/core/utils/HashingUtils.h>
+#include <aws/core/utils/crypto/Factories.h>
+#include <aws/core/utils/crypto/SecureRandom.h>
 #include <aws/sts/model/AssumeRoleWithSAMLRequest.h>
 
 #include "../../util/aws_sdk_helper.h"
@@ -22,6 +26,35 @@
 #include "../../util/map_utils.h"
 #include "../../util/rds_strings.h"
 #include "../../util/rds_utils.h"
+
+namespace {
+constexpr size_t HMAC_SECRET_LENGTH = 32;
+
+// Random per-process key. Never stored or logged, so a leaked cache key can't be
+// dictionary-attacked offline.
+Aws::Utils::ByteBuffer GenerateHmacSecret() {
+    Aws::Utils::ByteBuffer buffer(HMAC_SECRET_LENGTH);
+    Aws::Utils::Crypto::CreateSecureRandomBytesImplementation()
+        ->GetBytes(buffer.GetUnderlyingData(), buffer.GetLength());
+    return buffer;
+}
+
+const Aws::Utils::ByteBuffer& CacheKeyHmacSecret() {
+    static const Aws::Utils::ByteBuffer SECRET = GenerateHmacSecret();
+    return SECRET;
+}
+
+std::string EscapeCacheKeyComponent(const std::string& component) {
+    std::string str;
+    for (char c : component) {
+        if (c == '\\' || c == ':') {
+            str += '\\';
+        }
+        str += c;
+    }
+    return str;
+}
+}  // namespace
 
 SamlUtil::SamlUtil(std::map<std::string, std::string> connection_attributes)
     : SamlUtil(std::move(connection_attributes), nullptr, nullptr) {}
@@ -107,31 +140,35 @@ Aws::Auth::AWSCredentials SamlUtil::GetAwsCredentials(const std::string &asserti
     return credentials;
 }
 
-Aws::Auth::AWSCredentials SamlUtil::GetCredentials()
-{
-    const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
-
-    const auto now = std::chrono::system_clock::now();
-    const auto it = cred_cache_.find(idp_role_arn_);
-    if (it != cred_cache_.end() && (now - it->second.fetched_at) < CRED_CACHE_TTL
-        && !it->second.creds.IsExpiredOrEmpty()) {
-        LOG(INFO) << "Reusing cached SAML credentials for role " << idp_role_arn_;
-        return it->second.creds;
+Aws::Auth::AWSCredentials SamlUtil::GetCredentials() {
+    const std::string key = BuildCacheKey();
+    {
+        // Lock while reading map and release lock for assertion exchange after block.
+        const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
+        const auto it = cred_cache_.find(key);
+        if (it != cred_cache_.end() && (std::chrono::system_clock::now() - it->second.fetched_at) < CRED_CACHE_TTL &&
+            !it->second.creds.IsExpiredOrEmpty()) {
+            LOG(INFO) << "Reusing cached SAML credentials for role " << idp_role_arn_;
+            return it->second.creds;
+        }
     }
 
-    // Cache miss: run the interactive assertion exchange exactly once, then cache.
+    // Cache miss: run the exchange without holding the lock, then cache the result.
     const std::string assertion = GetSamlAssertion();
     Aws::Auth::AWSCredentials creds = GetAwsCredentials(assertion);
     if (!creds.IsEmpty()) {
-        cred_cache_[idp_role_arn_] = {.creds = creds, .fetched_at = now};
+        // Lock while writing to map.
+        const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
+        cred_cache_[key] = { .creds = creds, .fetched_at = std::chrono::system_clock::now() };
     }
     return creds;
 }
 
 void SamlUtil::InvalidateCachedCredentials()
 {
+    const std::string key = BuildCacheKey();
     const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
-    cred_cache_.erase(idp_role_arn_);
+    cred_cache_.erase(key);
 }
 
 void SamlUtil::ClearCredentialsCache()
@@ -169,4 +206,23 @@ void SamlUtil::ParseIdpConfig(const std::map<std::string, std::string> &connecti
         err_msg += err_keys;
         throw std::runtime_error(err_msg);
     }
+}
+
+std::string SamlUtil::HashCacheKeySecret(const std::string& value) {
+    if (value.empty()) {
+        return "";
+    }
+    const Aws::Utils::ByteBuffer to_sign(
+        reinterpret_cast<const unsigned char*>(value.data()), value.size());
+    const Aws::Utils::ByteBuffer mac =
+        Aws::Utils::HashingUtils::CalculateSHA256HMAC(to_sign, CacheKeyHmacSecret());
+    return Aws::Utils::HashingUtils::Base64Encode(mac);
+}
+
+std::string SamlUtil::BuildCacheKey() {
+    std::string key = EscapeCacheKeyComponent(GetCacheKeyScope());
+    for (const std::string& component : GetCredentialsIdentity()) {
+        key.append(":").append(EscapeCacheKeyComponent(component));
+    }
+    return key;
 }

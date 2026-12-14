@@ -40,6 +40,8 @@ public:
 
     MOCK_METHOD(Aws::Auth::AWSCredentials, GetAwsCredentials, (const std::string &assertion), ());
     MOCK_METHOD(std::string, GetSamlAssertion, (), ());
+    std::string GetCacheKeyScope() override { return "mock"; }
+    std::vector<std::string> GetCredentialsIdentity() override { return {}; }
 };
 
 class MockAuthProvider : public AuthProvider {

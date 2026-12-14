@@ -22,6 +22,7 @@
 
 #include <chrono>
 #include <mutex>
+#include <vector>
 
 #include "../../util/rds_strings.h"
 
@@ -34,6 +35,8 @@ public:
 
     virtual Aws::Auth::AWSCredentials GetAwsCredentials(const std::string &assertion);
     virtual std::string GetSamlAssertion() = 0;
+    virtual std::string GetCacheKeyScope() = 0;
+    virtual std::vector<std::string> GetCredentialsIdentity() = 0;
     Aws::Auth::AWSCredentials GetCredentials();
 
     void InvalidateCachedCredentials();
@@ -51,20 +54,21 @@ protected:
     std::string idp_port_;
     std::string idp_username_;
     std::string idp_password_;
+    std::string idp_role_arn_;
+    std::string idp_saml_arn_;
     bool browser_mode_ = false;
 
     std::shared_ptr<Aws::Http::HttpClient> http_client_;
     std::shared_ptr<Aws::STS::STSClient> sts_client_;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
+    static std::string HashCacheKeySecret(const std::string& value);
+
 private:
     void ParseIdpConfig(const std::map<std::string, std::string> &connection_attributes);
+    std::string BuildCacheKey();
 
-    // Only consumed by GetAwsCredentials/the credential cache in this class.
-    std::string idp_role_arn_;
-    std::string idp_saml_arn_;
-
-    // Process-wide cache of assumed-role credentials, keyed by role ARN. Guards the
+    // Process-wide cache of assumed-role credentials, keyed with scope and identity. Guards the
     // interactive browser SAML exchange from re-running on repeated plugin construction.
     struct CachedCreds {
         Aws::Auth::AWSCredentials creds;
