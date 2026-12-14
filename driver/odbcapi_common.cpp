@@ -971,9 +971,9 @@ SQLRETURN SQL_API SQLFreeHandle(
     SQLSMALLINT    HandleType,
     SQLHANDLE      Handle)
 {
-    // No diagnostic is recorded here: the handle may already be freed by the time an exception escapes,
-    // and writing to it would be a use-after-free.
-    return odbcapi_guard::GuardedCall<void>("SQLFreeHandle", static_cast<SQLHANDLE>(nullptr), [&]() -> SQLRETURN {
+    // Safe to record on the handle: each RDS_Free* helper deletes it as its last step,
+    // so an exception can only escape while the handle is still alive.
+    return odbcapi_guard::GuardedCallByType("SQLFreeHandle", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLFreeHandle";
         SQLRETURN ret = SQL_ERROR;
         switch (HandleType) {
