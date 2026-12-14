@@ -43,9 +43,23 @@ public:
         SQLTCHAR *     StatementText = nullptr,
         SQLINTEGER     TextLength = -1);
 
+    // Called after SQLSetConnectAttr has been applied to the underlying connection and recorded on the DBC,
+    // so plugins can react to attributes that affect their behaviour (e.g. SQL_ATTR_ACCESS_MODE).
+    virtual SQLRETURN SetConnectAttr(
+        SQLHDBC        ConnectionHandle,
+        SQLINTEGER     Attribute,
+        SQLPOINTER     ValuePtr,
+        SQLINTEGER     StringLength);
+
     virtual void ReleaseResources();
 
 protected:
+    SQLRETURN SetConnectAttrNext(
+        SQLHDBC        ConnectionHandle,
+        SQLINTEGER     Attribute,
+        SQLPOINTER     ValuePtr,
+        SQLINTEGER     StringLength);
+
     SQLRETURN ConnectNext(
         SQLHDBC        ConnectionHandle,
         SQLHWND        WindowHandle,

@@ -149,6 +149,48 @@ SQLRETURN AbstractReadWriteSplittingPlugin::Execute(SQLHSTMT StatementHandle, SQ
     return ret;
 }
 
+SQLRETURN AbstractReadWriteSplittingPlugin::SetConnectAttr(
+    SQLHDBC        ConnectionHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     StringLength)
+{
+    const SQLRETURN ret = SetConnectAttrNext(ConnectionHandle, Attribute, ValuePtr, StringLength);
+    if (Attribute != SQL_ATTR_ACCESS_MODE || !SQL_SUCCEEDED(ret)) {
+        return ret;
+    }
+
+    // Only the access mode values defined by ODBC are meaningful
+    const auto mode = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(ValuePtr));
+    if (mode != SQL_MODE_READ_ONLY && mode != SQL_MODE_READ_WRITE) {
+        return ret;
+    }
+    const bool read_only = mode == SQL_MODE_READ_ONLY;
+
+    HostInfo curr_host;
+    if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
+        curr_host = service->GetCurrentHostInfo();
+    }
+    if (!this->plugin_head_) {
+        this->plugin_head_ = dbc_->plugin_head;
+    }
+    this->current_connection_ = dbc_->wrapped_dbc;
+    if (!this->current_connection_) {
+        // Not connected yet, attribute is tracked and applied on connect
+        return ret;
+    }
+
+    const std::lock_guard<std::recursive_mutex> lock_guard(lock_);
+    const SQLRETURN switch_ret = SwitchConnectionIfRequired(read_only, curr_host);
+    if (!SQL_SUCCEEDED(switch_ret)) {
+        // SetStmtError only annotates statements; surface the failure on the connection too
+        ClearError(dbc_);
+        dbc_->err = std::make_unique<ErrInfo>("Unable to switch connection for SQL_ATTR_ACCESS_MODE", ERR_RW_READER_SWITCH_FAILED);
+        return SQL_ERROR;
+    }
+    return ret;
+}
+
 void AbstractReadWriteSplittingPlugin::UpdateInternalConnectionInfo() {
     HostInfo current_host;
     if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
