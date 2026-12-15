@@ -113,7 +113,7 @@ protected:
     }
 
     void TearDown() override {
-        // Revert bad credentials
+        // Revert invalid credentials
         if (env_overridden) {
             SetEnv("AWS_ACCESS_KEY_ID", saved_access_key);
             SetEnv("AWS_SECRET_ACCESS_KEY", saved_secret_key);
