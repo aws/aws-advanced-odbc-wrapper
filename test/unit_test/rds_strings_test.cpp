@@ -206,4 +206,48 @@ TEST_F(RdsStringsTest, ConvertUserAppToUTF8_4Byte_ZeroLength_Empty) {
     EXPECT_EQ("", ConvertUserAppToUTF8(true, in, 0));
 }
 
+TEST_F(RdsStringsTest, CopyUTF8ToUTF16Buffer_Truncated_IsTerminatedAndReturnsFullLength) {
+    uint16_t buf[4];
+    std::fill(std::begin(buf), std::end(buf), 0xFFFF);
+
+    const int len = CopyUTF8ToUTF16Buffer(buf, 4, "abcdef");
+
+    EXPECT_EQ(len, 6);
+    EXPECT_EQ(buf[0], 'a');
+    EXPECT_EQ(buf[1], 'b');
+    EXPECT_EQ(buf[2], 'c');
+    EXPECT_EQ(buf[3], 0);
+}
+
+TEST_F(RdsStringsTest, CopyUTF8ToUTF16Buffer_ExactFit_IsTerminated) {
+    uint16_t buf[4];
+    std::fill(std::begin(buf), std::end(buf), 0xFFFF);
+
+    const int len = CopyUTF8ToUTF16Buffer(buf, 4, "abc");
+
+    EXPECT_EQ(len, 3);
+    EXPECT_EQ(buf[0], 'a');
+    EXPECT_EQ(buf[1], 'b');
+    EXPECT_EQ(buf[2], 'c');
+    EXPECT_EQ(buf[3], 0);
+}
+
+TEST_F(RdsStringsTest, CopyUTF8ToUTF16Buffer_SingleUnitBuffer_OnlyTerminator) {
+    uint16_t buf[1] = {0xFFFF};
+
+    const int len = CopyUTF8ToUTF16Buffer(buf, 1, "abc");
+
+    EXPECT_EQ(len, 3);
+    EXPECT_EQ(buf[0], 0);
+}
+
+TEST_F(RdsStringsTest, CopyUTF8ToUTF16Buffer_ZeroLengthBuffer_WritesNothing) {
+    uint16_t buf[1] = {0xFFFF};
+
+    const int len = CopyUTF8ToUTF16Buffer(buf, 0, "abc");
+
+    EXPECT_EQ(len, 3);
+    EXPECT_EQ(buf[0], 0xFFFF);
+}
+
 #endif // UNICODE

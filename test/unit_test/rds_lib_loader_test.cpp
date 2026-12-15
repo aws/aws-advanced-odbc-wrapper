@@ -54,6 +54,16 @@ TEST(RdsLibLoaderTest, CallFunctionOnUnloadedModuleFailsWithoutInvoking) {
     EXPECT_EQ(nullptr, env_handle);
 }
 
+#if defined(_WIN32) && defined(UNICODE)
+// The Unicode driver's load error carries the system's text in UTF-8: in a French system's text each U+00E9 is C3 A9.
+// FormatMessageA's ANSI code page gives it as the byte E9, which a W caller would get as U+FFFD.
+TEST(RdsLibLoaderTest, LoadErrorTextIsUtf8) {
+    EXPECT_EQ("error 126: Le module sp\xC3\xA9" "cifi\xC3\xA9 est introuvable.",
+        RdsPlatform::LoadErrorMessage(126, L"Le module sp\u00e9cifi\u00e9 est introuvable.\r\n"));
+    EXPECT_EQ("error 5", RdsPlatform::LoadErrorMessage(5, nullptr));
+}
+#endif
+
 TEST(RdsLibLoaderTest, DefaultConstructedLoaderIsNotLoaded) {
     RdsLibLoader loader;
     EXPECT_FALSE(loader.IsLoaded());

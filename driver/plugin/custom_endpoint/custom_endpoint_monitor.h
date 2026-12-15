@@ -50,6 +50,10 @@ protected:
     // Waits up to `duration` in short intervals, returning early once the monitor is stopped.
     void DelayMonitorThread(std::chrono::nanoseconds duration);
 
+    // Publishes the endpoint's host filter to its connections, and returns whether it differs
+    // from the filter of the previous refresh
+    static bool PublishHostFilter(const std::string& endpoint, const HostFilter& filter);
+
 private:
     void IncreaseDelay();
     void DecreaseDelay();

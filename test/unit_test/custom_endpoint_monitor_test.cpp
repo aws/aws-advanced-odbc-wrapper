@@ -14,51 +14,75 @@
 
 #include <gtest/gtest.h>
 
-#include <chrono>
-#include <thread>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
 
-#include "custom_endpoint_mocks.h"
+#include "../../driver/host_info.h"
+#include "../../driver/plugin/custom_endpoint/custom_endpoint_monitor.h"
+#include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/plugin_service.h"
 
 namespace {
-    // Long delay time that can occur after 401/403 response.
-    constexpr auto LONG_DELAY = std::chrono::minutes(5);
-
-    // Short delay used to verify tests finish quickly.
-    constexpr auto SHORT_DELAY = std::chrono::seconds(1);
-}
+    class TestCustomEndpointMonitor : public CustomEndpointMonitor {
+    public:
+        using CustomEndpointMonitor::PublishHostFilter;
+    };
+}  // namespace
 
 class CustomEndpointMonitorTest : public testing::Test {
 protected:
-    TestCustomEndpointMonitor monitor_{true};
+    std::shared_ptr<PluginService> plugin_service_;
+    std::vector<HostInfo> all_hosts_;
+    HostInfo host_a_ = HostInfo("host_a.region.com", 1234, UP, READER, 0);
+    HostInfo host_b_ = HostInfo("host_b.region.com", 1234, UP, READER, 0);
+
+    void SetUp() override {
+        all_hosts_ = {host_a_, host_b_};
+        // Topology, host filters and the monitor's last seen filters are process wide, use keys no other test shares
+        const std::map<std::string, std::string> conn_attr = {
+            {KEY_CLUSTER_ID, TEST_CLUSTER_ID},
+            {KEY_SERVER, TEST_ENDPOINT},
+        };
+        plugin_service_ = std::make_shared<PluginService>(nullptr, nullptr, conn_attr, "");
+        plugin_service_->SetHosts(all_hosts_);
+    }
+
+    void TearDown() override {
+        plugin_service_->SetHosts({});
+        PluginService::SetEndpointHostFilter(TEST_ENDPOINT, {});
+    }
+
+    HostFilter AllowOnly(const HostInfo& host) const {
+        HostFilter filter;
+        filter.allowed_host_ids.insert(host.GetHostId());
+        return filter;
+    }
+
+    static inline const std::string TEST_CLUSTER_ID = "custom-endpoint-monitor-test-cluster";
+    static inline const std::string TEST_ENDPOINT = "monitor-test.cluster-custom-xyz.us-east-1.rds.amazonaws.com";
 };
 
-TEST_F(CustomEndpointMonitorTest, WakesOnLongDelay) {
-    std::thread waiter([&] { monitor_.DelayMonitorThread(LONG_DELAY);});
+TEST_F(CustomEndpointMonitorTest, PublishHostFilter_ReportsChange) {
+    EXPECT_TRUE(TestCustomEndpointMonitor::PublishHostFilter(TEST_ENDPOINT, AllowOnly(host_a_)));
+    EXPECT_EQ(std::vector<HostInfo>{host_a_}, plugin_service_->GetFilteredHosts());
 
-    // Short sleep to allow monitoring thread to start first.
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_FALSE(TestCustomEndpointMonitor::PublishHostFilter(TEST_ENDPOINT, AllowOnly(host_a_)));
 
-    const auto start = std::chrono::steady_clock::now();
-    monitor_.Stop();
-    waiter.join();
-    EXPECT_LT(std::chrono::steady_clock::now() - start, SHORT_DELAY);
+    EXPECT_TRUE(TestCustomEndpointMonitor::PublishHostFilter(TEST_ENDPOINT, AllowOnly(host_b_)));
+    EXPECT_EQ(std::vector<HostInfo>{host_b_}, plugin_service_->GetFilteredHosts());
 }
 
-TEST_F(CustomEndpointMonitorTest, WaitsFullDurationWithNoStop) {
-    const auto start = std::chrono::steady_clock::now();
-    monitor_.DelayMonitorThread(SHORT_DELAY);
-    EXPECT_GE(std::chrono::steady_clock::now() - start, SHORT_DELAY);
-}
+// The published filter expires once no connection has read it for a while. The next refresh publishes it
+// again even though the custom endpoint did not change, otherwise failover could select any host.
+TEST_F(CustomEndpointMonitorTest, PublishHostFilter_RepublishesUnchangedFilter) {
+    TestCustomEndpointMonitor::PublishHostFilter(TEST_ENDPOINT, AllowOnly(host_a_));
 
-TEST_F(CustomEndpointMonitorTest, DelayReturnsImmediatelyAfterStop) {
-    monitor_.Stop();
-    const auto start = std::chrono::steady_clock::now();
-    monitor_.DelayMonitorThread(SHORT_DELAY);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, SHORT_DELAY);
-}
+    // Stands in for the expired entry, an absent filter and an empty one both allow every host
+    PluginService::SetEndpointHostFilter(TEST_ENDPOINT, {});
+    EXPECT_EQ(all_hosts_, plugin_service_->GetFilteredHosts());
 
-TEST_F(CustomEndpointMonitorTest, ZeroDurationReturnsImmediately) {
-    const auto start = std::chrono::steady_clock::now();
-    monitor_.DelayMonitorThread(std::chrono::milliseconds(0));
-    EXPECT_LT(std::chrono::steady_clock::now() - start, SHORT_DELAY);
+    EXPECT_FALSE(TestCustomEndpointMonitor::PublishHostFilter(TEST_ENDPOINT, AllowOnly(host_a_)));
+    EXPECT_EQ(std::vector<HostInfo>{host_a_}, plugin_service_->GetFilteredHosts());
 }

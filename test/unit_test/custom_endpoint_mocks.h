@@ -31,10 +31,10 @@ public:
     MOCK_METHOD(void, Run, (), ());
 };
 
-class TestCustomEndpointMonitor : public CustomEndpointMonitor {
+class DelayTestCustomEndpointMonitor : public CustomEndpointMonitor {
 public:
     // Starts in running state to test for delay.
-    explicit TestCustomEndpointMonitor(bool is_running) : CustomEndpointMonitor(is_running) {}
+    explicit DelayTestCustomEndpointMonitor(bool is_running) : CustomEndpointMonitor(is_running) {}
     using CustomEndpointMonitor::DelayMonitorThread;
     using CustomEndpointMonitor::Stop;
 };
