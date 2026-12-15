@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SQLGetInfo(SQL_DRIVER_VER)` now reports the real wrapper version instead of a hardcoded `1.0.0`
 - Discovery of the `odbcinst`/`iodbcinst` library on macOS and Linux, which ignored the configured `ODBC_ROOT`
 - The ANSI static library is now compiled with `SQL_NOUNICODEMAP`, matching the ANSI shared library
+- Freeing the last connection that uses a custom endpoint monitor no longer blocks until the monitor's refresh interval, or its 5-minute back-off after an authorization failure
 
 ## [1.3.1] - 2026-09-08
 

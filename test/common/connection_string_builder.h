@@ -219,6 +219,16 @@ public:
         return *this;
     }
 
+    ConnectionStringBuilder& withCustomEndpointMonitorInterval(const int& interval_ms) {
+        conn_str_ += "CUSTOM_ENDPOINT_MONITOR_INTERVAL_MS=" + std::to_string(interval_ms) + ";";
+        return *this;
+    }
+
+    ConnectionStringBuilder& withWaitForCustomEndpointInfo(const bool& wait_for_info) {
+        conn_str_ += "WAIT_FOR_CUSTOM_ENDPOINT_INFO=" + std::to_string(wait_for_info ? 1 : 0) + ";";
+        return *this;
+    }
+
     ConnectionStringBuilder& withAuroraInitialConnectionStrategy(const bool& aurora_initial_connection_strategy_enabled) {
         conn_str_ += "ENABLE_AURORA_INITIAL_CONNECTION_STRATEGY=" + std::to_string(aurora_initial_connection_strategy_enabled ? 1 : 0) + ";";
         return *this;
