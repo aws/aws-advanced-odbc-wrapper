@@ -266,3 +266,40 @@ TEST_F(FailoverIntegrationTest, WriterFailWithinTransaction_setAutoCommitFalse) 
     EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_STMT, handle));
     EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));
 }
+
+/**
+ * Writer failover after a short ignore-topology-request window.
+ * The window ends long before the failover, and the long refresh rate keeps the topology monitor
+ * from noticing the failover on its own. Writer failover must refresh the topology instead of
+ * reconnecting to the old writer from the cached topology.
+ */
+TEST_F(FailoverIntegrationTest, WriterFailover_IgnoreTopologyRequestWindowExpired) {
+    if (IsMultiAz()) {
+        GTEST_SKIP() << "Multi-AZ failover is simulated and does not change the writer";
+    }
+
+    conn_str = ConnectionStringBuilder(conn_str)
+        .withClusterId("WriterFailover_IgnoreTopologyRequestWindowExpired")
+        .withIgnoreTopologyRequest(1000)
+        .withTopologyRefreshRate(120000)
+        .getString();
+    EXPECT_EQ(SQL_SUCCESS, ODBC_HELPER::DriverConnect(dbc, conn_str));
+
+    std::string current_connection_id = QueryInstanceId(dbc);
+    EXPECT_EQ(writer_id, current_connection_id);
+
+    CrashInstance(toxiproxy, rds_client);
+    AssertQueryFail(dbc, SERVER_ID_QUERY, ERROR_FAILOVER_SUCCEEDED);
+
+    current_connection_id = QueryInstanceId(dbc);
+    if (!IsInstanceWriter(rds_client, cluster_id, current_connection_id)) {
+        std::cout << "[WriterFailover_IgnoreTopologyRequestWindowExpired] IsInstanceWriter check failed."
+                  << " initial_writer: " << writer_id
+                  << ", connected_to: " << current_connection_id << std::endl;
+        LogClusterTopology(rds_client, cluster_id, "WriterFailover_IgnoreTopologyRequestWindowExpired");
+    }
+    EXPECT_TRUE(IsInstanceWriter(rds_client, cluster_id, current_connection_id));
+    EXPECT_NE(writer_id, current_connection_id);
+
+    EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));
+}

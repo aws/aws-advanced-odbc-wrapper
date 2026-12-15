@@ -67,7 +67,9 @@ public:
 
 protected:
     void Run();
-    std::vector<HostInfo> WaitForTopologyUpdate(std::chrono::milliseconds timeout_ms);
+    virtual std::vector<HostInfo> WaitForTopologyUpdate(std::chrono::milliseconds timeout_ms);
+    // Opens the ignore-topology-request window, except on the first writer verification.
+    void OnWriterVerified();
     void DelayMainThread(bool use_high_refresh_rate);
     std::vector<HostInfo> FetchTopologyUpdateCache(SQLHDBC hdbc);
     void UpdateTopologyCache(const std::vector<HostInfo>& hosts);
@@ -113,7 +115,9 @@ private:
     static constexpr std::chrono::seconds DEFAULT_HIGH_REFRESH_AFTER_PANIC_S = std::chrono::seconds(30);
     static constexpr std::chrono::seconds DEFAULT_REFRESH_RATE_S = std::chrono::seconds(30);
 
+    // While steady_clock::now() is before this time, ForceRefresh returns the cached topology. Epoch = no window.
     std::atomic<std::chrono::steady_clock::time_point> ignore_topology_request_end_ms_;
+    std::atomic<bool> writer_verified_before_{false};
     std::chrono::milliseconds ignore_topology_request_ms_ = DEFAULT_IGNORE_TOPOLOGY_REQUEST_S;
     std::chrono::steady_clock::time_point high_refresh_end_time_;
     std::chrono::milliseconds high_refresh_rate_ms_ = DEFAULT_HIGH_REFRESH_RATE_MS;

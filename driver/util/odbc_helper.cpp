@@ -345,23 +345,6 @@ void OdbcHelper::ConvertDriverOutputToTarget(
 }
 
 // Convert wrapper output to either 2-byte or 4-byte output for the client application
-void OdbcHelper::ConvertWrapperOutputToTarget(
-    SQLTCHAR* buf,
-    const size_t char_count,
-    const size_t buf_byte_count) const
-{
-    ConvertWrapperOutputToTarget(false, buf, char_count, buf_byte_count);
-}
-
-void OdbcHelper::ConvertWrapperOutputToTarget(
-    const bool wrapper_call,
-    SQLTCHAR* buf,
-    const size_t char_count,
-    const size_t buf_byte_count) const
-{
-    ConvertWrapperOutputToTarget(GetUse4BytesUserApp(), wrapper_call, buf, char_count, buf_byte_count);
-}
-
 // codechecker_suppress [readability-convert-member-functions-to-static]
 void OdbcHelper::ConvertWrapperOutputToTarget(
     const bool user_4_byte,

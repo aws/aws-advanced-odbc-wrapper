@@ -463,16 +463,40 @@ TEST_F(ErrorHandlingTest, Connect_EmptyUserAndPassword_KeepTheDsnValues) {
     EXPECT_EQ("other_user", dbc_->conn_attr[KEY_DB_USERNAME]);
     EXPECT_EQ("other_user", dbc_->conn_attr[KEY_DB_PASSWORD]);
 }
-#endif
+
+#ifdef UNICODE
+// NameLength counts characters: a non-ASCII name keeps all of them, though its UTF-8 is longer than NameLength bytes.
+TEST_F(ErrorHandlingTest, Connect_KeepsNameLengthCharactersOfANonAsciiName) {
+    std::vector<SQLTCHAR> dsn = AppString("no-such-dsn");
+    std::vector<SQLTCHAR> user = AppString("J\xC3\xBCrgenX");
+
+    // No base driver to load: the connect fails after reading the names.
+    EXPECT_EQ(SQL_ERROR, RDS_SQLConnect(dbc_, dsn.data(), SQL_NTS, user.data(), 6, nullptr, 0));
+    EXPECT_EQ("J\xC3\xBCrgen", dbc_->conn_attr[KEY_DB_USERNAME]);
+}
+#endif // UNICODE
+#endif // _WIN32
+
+#ifdef UNICODE
+TEST_F(ErrorHandlingTest, SetCursorName_KeepsNameLengthCharactersOfANonAsciiName) {
+    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
+    SQLTCHAR name[] = {'c', 0xFC, 'r', 's', 'o', 'r', 'X', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLSetCursorName(stmt_, name, 6));
+    EXPECT_EQ("c\xC3\xBCrsor", stmt_->cursor_name);
+}
+#endif // UNICODE
 
 namespace {
 
 class ExecuteRecordingPlugin : public BasePlugin {
 public:
     bool executed = false;
+    std::string text;
 
-    SQLRETURN Execute(SQLHSTMT, SQLTCHAR*, SQLINTEGER) override {
+    SQLRETURN Execute(SQLHSTMT, SQLTCHAR* StatementText, SQLINTEGER) override {
         executed = true;
+        text = AS_UTF8_CSTR(StatementText);
         return SQL_SUCCESS;
     }
 };
@@ -491,3 +515,256 @@ TEST_F(ErrorHandlingTest, ExecDirect_ZeroTextLengthReturnsInvalidLength) {
     EXPECT_EQ("HY090", stmt_->err->sqlstate);
     EXPECT_FALSE(plugin.executed);
 }
+
+// An empty or null text runs nothing: the plugin chain would take an empty text for SQLExecute.
+TEST_F(ErrorHandlingTest, ExecDirect_EmptyTextRunsNothing) {
+    ExecuteRecordingPlugin plugin;
+    dbc_->plugin_service = std::make_shared<PluginService>(nullptr, env_, std::map<std::string, std::string>{}, "");
+    dbc_->plugin_head = &plugin;
+    SQLTCHAR empty[] = {0};
+    SQLTCHAR lead_nul[] = {0, 'x', 0};
+    const struct {
+        SQLTCHAR* text;
+        SQLINTEGER length;
+        const char* sqlstate;
+    } cases[] = {
+        {empty, SQL_NTS, "HY090"},
+        {lead_nul, 2, "HY090"},
+        {nullptr, SQL_NTS, "HY009"},
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(SQL_ERROR, RDS_SQLExecDirect(stmt_, c.text, c.length)) << c.sqlstate;
+        ASSERT_TRUE(stmt_->err);
+        EXPECT_EQ(c.sqlstate, stmt_->err->sqlstate);
+    }
+    EXPECT_FALSE(plugin.executed);
+}
+
+#ifndef UNICODE
+// An ANSI app's lengths count bytes, and the text is read no further: "COMMITX" with a TextLength of 6 is a COMMIT.
+TEST_F(ErrorHandlingTest, ExecDirect_AnsiChainGetsTextLengthBytes) {
+    ExecuteRecordingPlugin plugin;
+    dbc_->plugin_head = &plugin;
+    SQLTCHAR text[] = {'C', 'O', 'M', 'M', 'I', 'T', 'X', 0};
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLExecDirect(stmt_, text, 6));
+    EXPECT_EQ("COMMIT", plugin.text);
+}
+
+TEST_F(ErrorHandlingTest, DriverConnect_AnsiReadsStringLength1Bytes) {
+    std::string text = "UID=adminX";
+
+    // No base driver to load: the connect fails after parsing the string.
+    EXPECT_EQ(SQL_ERROR, RDS_SQLDriverConnect(dbc_, nullptr, AS_SQLTCHAR(text), 9, nullptr, 0, nullptr,
+        SQL_DRIVER_NOPROMPT));
+    EXPECT_EQ("admin", dbc_->conn_attr[KEY_DB_USERNAME]);
+}
+#endif // UNICODE
+
+// SQLGetInfo strings the wrapper answers itself: BufferLength and *StringLengthPtr count bytes of the app's characters.
+#ifdef UNICODE
+// 11 bytes hold 5 whole characters: a 4-character prefix and its terminator, with nothing written past them.
+TEST_F(ErrorHandlingTest, GetInfo_CutValueIsATerminatedPrefixInsideTheBuffer) {
+    const std::string name = DRIVER_NAME;
+    std::vector<SQLTCHAR> buf(64, 0xABAB);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, buf.data(), 11, &length));
+    for (size_t i = 0; i < 4; i++) {
+        EXPECT_EQ(static_cast<SQLTCHAR>(name[i]), buf[i]);
+    }
+    EXPECT_EQ(0, buf[4]);
+    for (size_t i = 5; i < buf.size(); i++) {
+        EXPECT_EQ(0xABAB, buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(static_cast<SQLSMALLINT>(name.size() * sizeof(SQLTCHAR)), length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("01004", dbc_->err->sqlstate);
+}
+
+TEST_F(ErrorHandlingTest, GetInfo_FourByteAppGetsFourByteCharacters) {
+    env_->use_4_bytes_user_app = true;
+    const std::string name = DRIVER_NAME;
+    std::vector<uint32_t> buf(64, 0xFFFFFFFF);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, buf.data(),
+        static_cast<SQLSMALLINT>(buf.size() * sizeof(uint32_t)), &length));
+    for (size_t i = 0; i < name.size(); i++) {
+        EXPECT_EQ(static_cast<uint32_t>(name[i]), buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(0u, buf[name.size()]);
+    EXPECT_EQ(static_cast<SQLSMALLINT>(name.size() * sizeof(uint32_t)), length);
+}
+#else
+TEST_F(ErrorHandlingTest, GetInfo_CutValueIsATerminatedPrefixWithARecord) {
+    const std::string name = DRIVER_NAME;
+    std::vector<char> buf(64, 'X');
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, buf.data(), 5, &length));
+    EXPECT_EQ(name.substr(0, 4), std::string(buf.data()));
+    for (size_t i = 5; i < buf.size(); i++) {
+        EXPECT_EQ('X', buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(static_cast<SQLSMALLINT>(name.size()), length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("01004", dbc_->err->sqlstate);
+}
+#endif
+
+// SQL_ASYNC_DBC_FUNCTIONS is an SQLUINTEGER, and the call replaces an earlier record of the wrapper.
+TEST_F(ErrorHandlingTest, GetInfo_AsyncDbcFunctionsIsAnSqlUinteger) {
+    dbc_->err = std::make_unique<ErrInfo>("An earlier call", ERR_OPTIONAL_FEATURE_NOT_IMPLEMENTED);
+    SQLUINTEGER value = 0xFFFFFFFF;
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_ASYNC_DBC_FUNCTIONS, &value, sizeof(value), &length));
+    EXPECT_EQ(static_cast<SQLUINTEGER>(SQL_ASYNC_DBC_CAPABLE), value);
+    EXPECT_EQ(static_cast<SQLSMALLINT>(sizeof(SQLUINTEGER)), length);
+    EXPECT_FALSE(dbc_->err);
+}
+
+// A negative BufferLength is an error with nothing written. It was taken as a huge size, which wrote the whole string,
+// or a NUL just before the buffer: so each buffer has guard characters on both sides.
+namespace {
+constexpr SQLTCHAR GUARD = 0x5A;
+constexpr size_t GUARD_UNITS = 8;
+
+std::vector<SQLTCHAR> GuardedBuffer() {
+    return std::vector<SQLTCHAR>(GUARD_UNITS + 64, GUARD);
+}
+
+bool Untouched(const std::vector<SQLTCHAR>& buf) {
+    return std::all_of(buf.begin(), buf.end(), [](const SQLTCHAR unit) { return unit == GUARD; });
+}
+}  // namespace
+
+TEST_F(ErrorHandlingTest, GetInfo_NegativeBufferLengthIsHY090) {
+    std::vector<SQLTCHAR> out = GuardedBuffer();
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetInfo(dbc_, SQL_DRIVER_NAME, out.data() + GUARD_UNITS, -1, &length));
+    EXPECT_TRUE(Untouched(out));
+    EXPECT_EQ(77, length);
+    ASSERT_TRUE(dbc_->err);
+    EXPECT_EQ("HY090", dbc_->err->sqlstate);
+}
+
+TEST_F(ErrorHandlingTest, GetCursorName_NegativeBufferLengthIsHY090) {
+    std::vector<SQLTCHAR> out = GuardedBuffer();
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetCursorName(stmt_, out.data() + GUARD_UNITS, -1, &length));
+    EXPECT_TRUE(Untouched(out));
+    EXPECT_EQ(77, length);
+    ASSERT_TRUE(stmt_->err);
+    EXPECT_EQ("HY090", stmt_->err->sqlstate);
+}
+
+// The diagnostic functions post no record about themselves.
+TEST_F(ErrorHandlingTest, DiagRec_NegativeBufferLengthIsAnError) {
+    dbc_->err = std::make_unique<ErrInfo>("wrapper message", ERR_GENERAL_ERROR);
+    std::vector<SQLTCHAR> state = GuardedBuffer();
+    std::vector<SQLTCHAR> message = GuardedBuffer();
+    SQLINTEGER native = 77;
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, state.data() + GUARD_UNITS, &native,
+        message.data() + GUARD_UNITS, -1, &length, false));
+    EXPECT_TRUE(Untouched(state));
+    EXPECT_TRUE(Untouched(message));
+    EXPECT_EQ(77, native);
+    EXPECT_EQ(77, length);
+}
+
+TEST_F(ErrorHandlingTest, DiagField_NegativeBufferLengthIsAnErrorForAStringField) {
+    stmt_->err = std::make_unique<ErrInfo>("SQLExecDirect - Connection not open", ERR_CONNECTION_NOT_OPEN);
+    std::vector<SQLTCHAR> message = GuardedBuffer();
+    SQLSMALLINT length = 77;
+
+    EXPECT_EQ(SQL_ERROR, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_MESSAGE_TEXT,
+        message.data() + GUARD_UNITS, -1, &length));
+    EXPECT_TRUE(Untouched(message));
+    EXPECT_EQ(77, length);
+
+    SQLINTEGER native = 0;
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagField(SQL_HANDLE_STMT, stmt_, 1, SQL_DIAG_NATIVE, &native, -1, nullptr));
+    EXPECT_EQ(static_cast<SQLINTEGER>(ERR_CONNECTION_NOT_OPEN), native);
+}
+
+// SQLGetDiagRecW for the wrapper's own record: the message length counts the app's characters.
+#ifdef UNICODE
+TEST_F(ErrorHandlingTest, DiagRec_WrapperMessageLengthCountsTheAppCharacters) {
+    // 12 UTF-16 units, 13 UTF-8 bytes.
+    dbc_->err = std::make_unique<ErrInfo>("caf\xC3\xA9 message", ERR_GENERAL_ERROR);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr, nullptr, 0, &length,
+        false));
+    EXPECT_EQ(12, length);
+
+    // U+1F600: 1 code point for a 4-byte SQLWCHAR app.
+    env_->use_4_bytes_user_app = true;
+    dbc_->err = std::make_unique<ErrInfo>("\xF0\x9F\x98\x80", ERR_GENERAL_ERROR);
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr, nullptr, 0, &length,
+        false));
+    EXPECT_EQ(1, length);
+}
+#endif
+
+// An empty message is written as an empty string.
+TEST_F(ErrorHandlingTest, DiagRec_EmptyWrapperMessageIsAnEmptyString) {
+    dbc_->err = std::make_unique<ErrInfo>("", ERR_GENERAL_ERROR);
+    std::vector<SQLTCHAR> message(8, GUARD);
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr, message.data(),
+        static_cast<SQLSMALLINT>(message.size()), nullptr, false));
+    EXPECT_EQ(0, message[0]);
+}
+
+#ifdef UNICODE
+// With no record, the empty message is terminated in the app's characters: 4 bytes for a 4-byte SQLWCHAR app.
+TEST_F(ErrorHandlingTest, DiagRec_NoRecordTerminatesAFourByteMessage) {
+    env_->use_4_bytes_user_app = true;
+    std::vector<uint32_t> message(8, 0xFFFFFFFF);
+
+    EXPECT_EQ(SQL_NO_DATA, RDS_SQLGetDiagRec(SQL_HANDLE_DBC, dbc_, 1, nullptr, nullptr,
+        reinterpret_cast<SQLTCHAR*>(message.data()), static_cast<SQLSMALLINT>(message.size()), nullptr, false));
+    EXPECT_EQ(0u, message[0]);
+}
+#endif
+
+// SQLGetCursorName for a statement without a base statement: the wrapper's own name, whose length counts characters. A
+// cut name is a terminated prefix inside BufferLength characters, with a 01004 record.
+TEST_F(ErrorHandlingTest, GetCursorName_CutWrapperNameHasA01004Record) {
+    stmt_->cursor_name = "MYCURSOR";
+    std::vector<SQLTCHAR> buf(32, GUARD);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetCursorName(stmt_, buf.data(), 5, &length));
+    for (size_t i = 0; i < 4; i++) {
+        EXPECT_EQ(static_cast<SQLTCHAR>("MYCU"[i]), buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(0, buf[4]);
+    for (size_t i = 5; i < buf.size(); i++) {
+        EXPECT_EQ(GUARD, buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(8, length);
+    ASSERT_TRUE(stmt_->err);
+    EXPECT_EQ("01004", stmt_->err->sqlstate);
+}
+
+#ifdef UNICODE
+// A 4-byte SQLWCHAR app's BufferLength counts its 4-byte characters, the terminator's included.
+TEST_F(ErrorHandlingTest, GetCursorName_FourByteAppCutNameFitsItsCharacters) {
+    env_->use_4_bytes_user_app = true;
+    stmt_->cursor_name = "MYCURSOR";
+    std::vector<uint32_t> buf(8, 0xFFFFFFFF);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetCursorName(stmt_, reinterpret_cast<SQLTCHAR*>(buf.data()), 5, &length));
+    EXPECT_EQ(std::vector<uint32_t>({'M', 'Y', 'C', 'U', 0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF}), buf);
+    EXPECT_EQ(8, length);
+}
+#endif

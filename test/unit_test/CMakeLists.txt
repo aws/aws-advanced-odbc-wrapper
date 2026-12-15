@@ -39,10 +39,12 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/base_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/blue_green_status_provider_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/browser_auth_flow_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cluster_topology_monitor_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_stack_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/connection_string_helper_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_service_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_monitor_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/default_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
@@ -55,6 +57,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/okta_auth_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/okta_saml_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin_service_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/put_data_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/random_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/read_write_splitting_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rds_lib_loader_test.cpp
