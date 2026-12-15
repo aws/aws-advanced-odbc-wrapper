@@ -107,6 +107,29 @@ TEST_F(SqlQueryAnalyzerTest, IsStatementSettingAutoCommit) {
     EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("SELECT 1234"));
 }
 
+// Only a statement that starts with SET AUTOCOMMIT, after any comments, sets autocommit: not the words elsewhere in it.
+TEST_F(SqlQueryAnalyzerTest, IsStatementSettingAutoCommit_OnlyASetAutoCommitStatement) {
+    EXPECT_TRUE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("-- note\nset autocommit = 0"));
+    EXPECT_TRUE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("/* a\nnote */ set autocommit = 0"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("SELECT 1 -- set autocommit"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("SET autocommit_mode = 1"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("UPDATE t SET autocommit_mode = 'x'"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("UPDATE t SET a = 1 WHERE note = 'reset autocommit'"));
+}
+
+// The value is one word, quoted or not: 1, ON or TRUE is on, 0, OFF or FALSE off; any other value, such as CONTENT,
+// DEFAULT or a variable, is unknown.
+TEST_F(SqlQueryAnalyzerTest, GetAutoCommitValueFromSqlStatement_ReadsOneWord) {
+    const std::optional<bool> unknown;
+    EXPECT_EQ(unknown, SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = content"));
+    EXPECT_EQ(unknown, SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = default"));
+    EXPECT_EQ(unknown, SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = @saved"));
+    EXPECT_EQ(std::optional<bool>(false), SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = 'off'"));
+    EXPECT_EQ(std::optional<bool>(true), SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = 'on'"));
+    EXPECT_EQ(std::optional<bool>(true), SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = 1, sql_mode = ''"));
+    EXPECT_EQ(std::optional<bool>(true), SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit := 1"));
+}
+
 TEST_F(SqlQueryAnalyzerTest, DoesSetReadOnlyMysql) {
     std::shared_ptr<Dialect> dialect = std::make_shared<DialectAuroraMySql>();
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" select 1 ", dialect), std::nullopt);
@@ -143,4 +166,13 @@ TEST_F(SqlQueryAnalyzerTest, DoesSetReadOnlyPg) {
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" set session characteristics as transaction read write; set session characteristics as transaction read only; ", dialect), true);
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" set session characteristics as transaction read write; select 1", dialect), false);
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" select 1; set session characteristics as transaction read write; select 1", dialect), false);
+}
+
+// A long text after a /* that doesn't close, or a long run of spaces, is read without running out of stack.
+TEST_F(SqlQueryAnalyzerTest, LongTextIsAnalyzed) {
+    const std::string long_text(1000000, 'x');
+    const std::string spaces(1000000, ' ');
+    EXPECT_FALSE(SqlQueryAnalyzer::DoesOpenTransaction("INSERT INTO t VALUES ('/*', '" + long_text + "')"));
+    EXPECT_TRUE(SqlQueryAnalyzer::DoesOpenTransaction("BEGIN" + spaces + "/* " + long_text + " */"));
+    EXPECT_EQ("SELECT 1", SqlQueryAnalyzer::GetFirstSqlStatement("SELECT" + spaces + "1"));
 }

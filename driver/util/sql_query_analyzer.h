@@ -31,7 +31,7 @@ public:
     static bool IsStatementClosingTransaction(const std::string& statement);
     static bool IsStatementSettingAutoCommit(const std::string& statement);
     static bool DoesSwitchAutoCommitFalseTrue(DBC* dbc, const std::string& statement);
-    static bool GetAutoCommitValueFromSqlStatement(const std::string& statement);
+    static std::optional<bool> GetAutoCommitValueFromSqlStatement(const std::string& statement);
     static std::optional<bool> DoesSetReadOnly(const std::string &statement,
                                                std::shared_ptr<Dialect> dialect);
 };
