@@ -26,6 +26,7 @@
 #include "../../util/full_service_container.h"
 #include "../../util/logger_wrapper.h"
 #include "../../util/map_utils.h"
+#include "../../util/plugin_manager.h"
 #include "../../util/plugin_service.h"
 
 std::recursive_mutex BlueGreenPlugin::provider_lock_;
@@ -36,6 +37,7 @@ BlueGreenPlugin::BlueGreenPlugin(DBC* dbc) : BlueGreenPlugin(dbc, nullptr) {}
 
 BlueGreenPlugin::BlueGreenPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin) : BasePlugin(dbc, next_plugin) {
     this->plugin_name_ = "BLUE_GREEN";
+    this->dbc_ = dbc;
     this->conn_attr_ = dbc->conn_attr;
     this->plugin_service_ = dbc->service_container->GetPluginService();
     this->odbc_helper_ = dbc->service_container->GetPluginService()->GetOdbcHelper();
@@ -110,6 +112,14 @@ SQLRETURN BlueGreenPlugin::Connect(
 
     const std::map<std::string, std::string> original_conn_attr = dbc->conn_attr;
 
+    // The DBC being connected may be internal and have no PluginManager, so routes get this connection's chain
+    std::shared_ptr<BasePlugin> plugin_chain;
+    if (this->dbc_) {
+        if (const std::shared_ptr<PluginManager> plugin_manager = this->dbc_->service_container->GetPluginManager()) {
+            plugin_chain = plugin_manager->GetPluginChain();
+        }
+    }
+
     SQLRETURN rc = SQL_ERROR;
     this->start_time_ = std::chrono::steady_clock::now();
     try {
@@ -119,7 +129,7 @@ SQLRETURN BlueGreenPlugin::Connect(
             loop_iteration++;
             const std::string current_route = (*route_itr)->ToString();
             LOG(INFO) << "[ROUTE-LOOP] iteration=" << loop_iteration << ", route=" << current_route;
-            rc = (*route_itr)->Connect(dbc, HostInfo(conn_host), this->odbc_helper_, BlueGreenPlugin::status_map_);
+            rc = (*route_itr)->Connect(dbc, HostInfo(conn_host), this->odbc_helper_, BlueGreenPlugin::status_map_, plugin_chain);
             LOG(INFO) << "[ROUTE-LOOP] iteration=" << loop_iteration << ", returned rc=" << std::to_string(rc);
             if (!SQL_SUCCEEDED(rc)) {
                 this->blue_green_status_ = status_map_->Get(this->blue_green_id_).value_or(BlueGreenStatus{});

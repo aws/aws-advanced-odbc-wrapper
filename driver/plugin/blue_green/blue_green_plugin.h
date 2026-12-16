@@ -65,6 +65,9 @@ private:
 
     std::shared_ptr<BlueGreenStatusProvider> status_provider_;
     std::map<std::string, std::string> conn_attr_;
+    // The connection whose chain this plugin is in. Connect is also called for internal DBCs, e.g. read write
+    // splitting readers, which have no PluginManager, so routes connect through this connection's chain
+    DBC* dbc_ = nullptr;
     std::weak_ptr<PluginService> plugin_service_;
     std::shared_ptr<OdbcHelper> odbc_helper_;
     DBC* monitor_dbc_ = nullptr;
