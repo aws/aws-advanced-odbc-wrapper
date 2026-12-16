@@ -92,3 +92,15 @@ TEST_F(TopologyUtilTest, GetConnectionRole_UnknownWhenNoData) {
     ON_CALL(*mock_odbc_helper_, Fetch(_)).WillByDefault(Return(Result(SQL_NO_DATA)));
     EXPECT_EQ(UNKNOWN, topology_util_->GetConnectionRole(dbc_));
 }
+
+TEST_F(TopologyUtilTest, GetConnectionRole_UnknownWhenBindColFails) {
+    ON_CALL(*mock_odbc_helper_, BindCol(_, _, _, _, _, _)).WillByDefault(Return(Result(SQL_ERROR)));
+    EXPECT_CALL(*mock_odbc_helper_, Fetch(_)).Times(0);
+    EXPECT_EQ(UNKNOWN, topology_util_->GetConnectionRole(dbc_));
+}
+
+TEST_F(TopologyUtilTest, GetConnectionRole_FreesStatementOnFailure) {
+    ON_CALL(*mock_odbc_helper_, ExecDirect(_, _)).WillByDefault(Return(Result(SQL_ERROR)));
+    EXPECT_CALL(*mock_odbc_helper_, BaseFreeStmt(_)).Times(1);
+    EXPECT_EQ(UNKNOWN, topology_util_->GetConnectionRole(dbc_));
+}
