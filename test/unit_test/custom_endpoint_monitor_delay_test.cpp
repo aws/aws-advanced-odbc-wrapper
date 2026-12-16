@@ -25,6 +25,9 @@ namespace {
 
     // Short delay used to verify tests finish quickly.
     constexpr auto SHORT_DELAY = std::chrono::seconds(1);
+
+    // Default custom endpoint monitor refresh rate.
+    constexpr auto DEFAULT_REFRESH_RATE = std::chrono::seconds(30);
 }
 
 class CustomEndpointMonitorDelayTest : public testing::Test {
@@ -61,4 +64,24 @@ TEST_F(CustomEndpointMonitorDelayTest, ZeroDurationReturnsImmediately) {
     const auto start = std::chrono::steady_clock::now();
     monitor_.DelayMonitorThread(std::chrono::milliseconds(0));
     EXPECT_LT(std::chrono::steady_clock::now() - start, SHORT_DELAY);
+}
+
+// Run() waits out the refresh rate before retrying a MonitorLoop() that threw. Closing the monitor's last
+// connection stops and joins the monitor, so that wait must end on Stop() instead of after the refresh rate.
+TEST(CustomEndpointMonitorRetryTest, StopWakesRetryWaitAfterMonitorLoopThrows) {
+    ThrowingCustomEndpointMonitor monitor(DEFAULT_REFRESH_RATE);
+    std::thread runner([&] { monitor.Run(); });
+
+    // Wait for the first MonitorLoop() to throw, then give Run() time to start waiting.
+    const auto deadline = std::chrono::steady_clock::now() + SHORT_DELAY;
+    while (monitor.attempts.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    const auto start = std::chrono::steady_clock::now();
+    monitor.Stop();
+    runner.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, SHORT_DELAY);
+    EXPECT_EQ(1, monitor.attempts.load());
 }

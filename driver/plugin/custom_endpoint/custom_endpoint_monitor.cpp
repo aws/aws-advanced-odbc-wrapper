@@ -76,7 +76,7 @@ void CustomEndpointMonitor::Run() {
         if (RunGuarded("Custom Endpoint Monitor", [this] { this->MonitorLoop(); })) {
             break;
         }
-        std::this_thread::sleep_for(refresh_rate_ms_);
+        DelayMonitorThread(refresh_rate_ms_);
     }
     is_running_.store(false);
 }

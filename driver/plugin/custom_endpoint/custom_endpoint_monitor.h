@@ -37,13 +37,15 @@ public:
     ~CustomEndpointMonitor();
 
     virtual void Run();
-    void MonitorLoop();
+    virtual void MonitorLoop();
     virtual bool HasInfo();
 
 protected:
     // For unit testing & mocks. Does not initialize the AWS SDK or start the monitoring thread.
-    // Tests can change the initial running status by passing in true or false.
-    explicit CustomEndpointMonitor(bool is_running) : is_running_(is_running), sdk_initialized_(false) {}
+    // Tests can change the initial running status by passing in true or false, and set the refresh rate
+    // Run() waits before retrying a failed MonitorLoop().
+    explicit CustomEndpointMonitor(bool is_running, std::chrono::milliseconds refresh_rate_ms = std::chrono::milliseconds(0))
+        : is_running_(is_running), sdk_initialized_(false), refresh_rate_ms_(refresh_rate_ms) {}
 
     // Marks the monitor as stopped and wakes the thread waiting in DelayMonitorThread.
     void Stop();
