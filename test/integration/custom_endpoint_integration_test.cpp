@@ -20,6 +20,19 @@
 #include "../common/string_helper.h"
 #include "../common/test_utils.h"
 
+#include <chrono>
+#include <thread>
+
+namespace {
+    void SetEnv(const char* key, const std::string& value) {
+    #ifdef _WIN32
+        _putenv_s(key, value.c_str());
+    #else
+        setenv(key, value.c_str(), 1);
+    #endif
+    }
+}
+
 class CustomEndpointIntegrationTest : public BaseFailoverIntegrationTest {
 protected:
     std::string access_key = TEST_UTILS::GetEnvVar("AWS_ACCESS_KEY_ID");
@@ -34,6 +47,23 @@ protected:
 
     std::vector<std::string> custom_endpoint_members;
     std::string custom_endpoint_url;
+
+    // Used to store the real credentials when applying the invalid credentials.
+    std::string saved_access_key;
+    std::string saved_secret_key;
+    std::string saved_session_token;
+    bool env_overridden = false;
+
+    // Override Aws credentials to force 401/403 error in monitor.
+    void OverrideAwsCredentials() {
+        saved_access_key = access_key;
+        saved_secret_key = secret_access_key;
+        saved_session_token = session_token;
+        env_overridden = true;
+        SetEnv("AWS_ACCESS_KEY_ID", "invalidaccesskeyid");
+        SetEnv("AWS_SECRET_ACCESS_KEY", "invalidsecretaccesskey");
+        SetEnv("AWS_SESSION_TOKEN", "invalidsessiontoken");
+    }
 
     static void SetUpTestSuite() {
         BaseFailoverIntegrationTest::SetUpTestSuite();
@@ -83,7 +113,41 @@ protected:
     }
 
     void TearDown() override {
+        // Revert invalid credentials
+        if (env_overridden) {
+            SetEnv("AWS_ACCESS_KEY_ID", saved_access_key);
+            SetEnv("AWS_SECRET_ACCESS_KEY", saved_secret_key);
+            SetEnv("AWS_SESSION_TOKEN", saved_session_token);
+        }
         BaseFailoverIntegrationTest::TearDown();
+    }
+
+    // Monitor has long interval of 60s to make it easy to tell if monitor slept through it.
+    static constexpr int LONG_MONITOR_INTERVAL_MS = 60000;
+    static constexpr std::chrono::seconds MAX_CLOSE_DURATION = std::chrono::seconds(5);
+
+    std::string BuildMonitorConnStr(const std::string& cluster_id, bool wait_for_info = true) const {
+        return ConnectionStringBuilder(test_dsn, custom_endpoint_url, test_port)
+            .withUID(test_uid)
+            .withPWD(test_pwd)
+            .withDatabase(test_db)
+            .withDatabaseDialect(test_dialect)
+            .withCustomEndpoint(true)
+            .withWaitForCustomEndpointInfo(wait_for_info)
+            .withCustomEndpointMonitorInterval(LONG_MONITOR_INTERVAL_MS)
+            .withEnableClusterFailover(false)
+            .withClusterId(cluster_id)
+            .getString();
+    }
+
+    // Disconnects and frees handle, returning how long SQLFreeHandle took.
+    static std::chrono::milliseconds TimedClose(SQLHDBC& handle) {
+        EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(handle));
+        const auto start = std::chrono::steady_clock::now();
+        EXPECT_EQ(SQL_SUCCESS, SQLFreeHandle(SQL_HANDLE_DBC, handle));
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        handle = SQL_NULL_HDBC;
+        return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
     }
 };
 
@@ -120,4 +184,30 @@ TEST_F(CustomEndpointIntegrationTest, CustomEndpointFailover) {
 
     // Cleanup
     EXPECT_EQ(SQL_SUCCESS, SQLDisconnect(dbc));
+}
+
+TEST_F(CustomEndpointIntegrationTest, CloseConnectionStopsMonitorPromptly) {
+    conn_str = BuildMonitorConnStr("CustomEndpointCloseStopsMonitor");
+    ASSERT_EQ(SQL_SUCCESS, ODBC_HELPER::DriverConnect(dbc, conn_str));
+
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    const auto close_duration = TimedClose(dbc);
+    EXPECT_LT(close_duration, MAX_CLOSE_DURATION)
+        << "Closing the connection took " << close_duration.count()
+        << "ms; the custom endpoint monitor likely slept through its refresh interval";
+}
+
+// Tests that invalid credentials which usually block for 5 minutes ends quickly.
+TEST_F(CustomEndpointIntegrationTest, InvalidCredentialsStopsMonitor) {
+    conn_str = BuildMonitorConnStr("InvalidCredentialsStopsMonitor", false);
+    OverrideAwsCredentials();
+
+    ASSERT_EQ(SQL_SUCCESS, ODBC_HELPER::DriverConnect(dbc, conn_str));
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    const auto close_duration = TimedClose(dbc);
+    EXPECT_LT(close_duration, MAX_CLOSE_DURATION)
+        << "Closing the connection took " << close_duration.count()
+        << "ms; the custom endpoint monitor likely slept through its refresh interval";
 }

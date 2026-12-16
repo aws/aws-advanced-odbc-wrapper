@@ -15,7 +15,11 @@
 #ifndef CUSTOM_ENDPOINT_MONITOR_H_
 #define CUSTOM_ENDPOINT_MONITOR_H_
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "../../util/plugin_service.h"
@@ -38,7 +42,14 @@ public:
 
 protected:
     // For unit testing & mocks. Does not initialize the AWS SDK or start the monitoring thread.
-    CustomEndpointMonitor() : is_running_(false), sdk_initialized_(false) {}
+    // Tests can change the initial running status by passing in true or false.
+    explicit CustomEndpointMonitor(bool is_running) : is_running_(is_running), sdk_initialized_(false) {}
+
+    // Marks the monitor as stopped and wakes the thread waiting in DelayMonitorThread.
+    void Stop();
+
+    // Waits up to `duration` in short intervals, returning early once the monitor is stopped.
+    void DelayMonitorThread(std::chrono::nanoseconds duration);
 
     // Publishes the endpoint's host filter to its connections, and returns whether it differs
     // from the filter of the previous refresh
@@ -52,6 +63,8 @@ private:
 
     std::shared_ptr<std::thread> monitoring_thread_;
     std::atomic<bool> is_running_;
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
     bool sdk_initialized_ = true;
 
     std::string endpoint_;
@@ -65,6 +78,7 @@ private:
     int exponential_backoff_rate_;
 
     const std::chrono::minutes UNAUTHORIZED_SLEEP_DIR = std::chrono::minutes(5);
+    const std::chrono::milliseconds STOP_WAIT_MS = std::chrono::milliseconds(50);
 };
 
 #endif // CUSTOM_ENDPOINT_MONITOR_H_
