@@ -215,7 +215,15 @@ bool FailoverPlugin::FailoverReader(DBC* dbc)
             }
 
             if (const std::shared_ptr<PluginService> service = plugin_service_.lock(); !GetNodeId(dbc, dialect_, odbc_helper_).empty()) {
-                const bool is_reader = service->GetHostListProvider()->GetConnectionRole(dbc) == READER;
+                const HOST_ROLE role = service->GetHostListProvider()->GetConnectionRole(dbc);
+                if (role == UNKNOWN) {
+                    // The role query failed, so this connection cannot be trusted. Keep the host as a candidate for the next pass.
+                    LOG(WARNING) << "Unable to determine the role of: " << host_string << ". Disconnecting and retrying later";
+                    RemoveHostCandidate(host_string, remaining_readers);
+                    odbc_helper_->Disconnect(dbc);
+                    continue;
+                }
+                const bool is_reader = role == READER;
                 if (is_reader || (this->failover_mode_ != STRICT_READER)) {
                     LOG(INFO) << "Connected to a new reader for: " << host_string;
                     if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
@@ -257,12 +265,19 @@ bool FailoverPlugin::FailoverReader(DBC* dbc)
                 LOG(WARNING) << "Reconnection to original writer failed";
                 continue;
             }
-            if (const std::shared_ptr<PluginService> service = plugin_service_.lock();
-                service != nullptr && service->GetHostListProvider()->GetConnectionRole(dbc) == WRITER) {
-                is_original_writer_still_writer = true;
-                if (STRICT_READER == this->failover_mode_) {
-                    LOG(INFO) << "Strict Reader Mode, not connected to a reader: " << host_string;
+            if (const std::shared_ptr<PluginService> service = plugin_service_.lock(); service != nullptr) {
+                const HOST_ROLE role = service->GetHostListProvider()->GetConnectionRole(dbc);
+                if (role == UNKNOWN) {
+                    odbc_helper_->Disconnect(dbc);
+                    LOG(WARNING) << "Unable to determine the role of original writer: " << host_string << ". Retrying";
                     continue;
+                }
+                if (role == WRITER) {
+                    is_original_writer_still_writer = true;
+                    if (STRICT_READER == this->failover_mode_) {
+                        LOG(INFO) << "Strict Reader Mode, not connected to a reader: " << host_string;
+                        continue;
+                    }
                 }
             }
             LOG(INFO) << "Reader failover connected to writer instance for: " << host_string;
