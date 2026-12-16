@@ -22,7 +22,8 @@ SQLRETURN SuspendUntilNodeFoundConnectRouting::Connect(
     DBC* dbc,
     HostInfo info,
     std::shared_ptr<OdbcHelper> odbc_helper,
-    std::shared_ptr<ConcurrentMap<std::string, BlueGreenStatus>> status_cache)
+    std::shared_ptr<ConcurrentMap<std::string, BlueGreenStatus>> status_cache,
+    const std::shared_ptr<BasePlugin>& plugin_chain)
 {
     BlueGreenStatus cached_status = status_cache->Get(this->blue_green_id_).value_or(BlueGreenStatus{});
     const std::string host = info.GetHost();

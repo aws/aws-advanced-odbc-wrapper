@@ -26,15 +26,21 @@
 #include "../../blue_green_status.h"
 #include "../base_routing.h"
 
+class BasePlugin;
+
 class BaseConnectRouting : public BaseRouting {
 public:
     BaseConnectRouting(std::string host_port, BlueGreenRole role) : BaseRouting(host_port, role) {};
 
+    // plugin_chain is the chain of the connection the Blue/Green plugin belongs to. A route that opens a connection
+    // does it through this chain: the DBC may be an internal one, e.g. a read write splitting reader, that only
+    // borrows the PluginService and has no PluginManager of its own
     virtual SQLRETURN Connect(
         DBC* dbc,
         HostInfo info,
         std::shared_ptr<OdbcHelper> odbc_helper,
-        std::shared_ptr<ConcurrentMap<std::string, BlueGreenStatus>> status_cache);
+        std::shared_ptr<ConcurrentMap<std::string, BlueGreenStatus>> status_cache,
+        const std::shared_ptr<BasePlugin>& plugin_chain);
 };
 
 #endif // BASE_CONNECT_ROUTING_H_
