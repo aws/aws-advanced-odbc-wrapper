@@ -17,7 +17,9 @@
 
 #include <aws/rds/RDSClient.h>
 
+#include <atomic>
 #include <chrono>
+#include <stdexcept>
 
 #include "gmock/gmock.h"
 
@@ -37,6 +39,21 @@ public:
     explicit DelayTestCustomEndpointMonitor(bool is_running) : CustomEndpointMonitor(is_running) {}
     using CustomEndpointMonitor::DelayMonitorThread;
     using CustomEndpointMonitor::Stop;
+};
+
+// Every MonitorLoop() call throws, so Run() keeps waiting out the refresh rate before retrying.
+class ThrowingCustomEndpointMonitor : public CustomEndpointMonitor {
+public:
+    explicit ThrowingCustomEndpointMonitor(std::chrono::milliseconds refresh_rate_ms)
+        : CustomEndpointMonitor(true, refresh_rate_ms) {}
+    using CustomEndpointMonitor::Stop;
+
+    void MonitorLoop() override {
+        ++attempts;
+        throw std::runtime_error("MonitorLoop failed");
+    }
+
+    std::atomic<int> attempts{0};
 };
 
 #endif // CUSTOM_ENDPOINT_MOCKS_H_

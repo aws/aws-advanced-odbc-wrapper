@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The ANSI static library is now compiled with `SQL_NOUNICODEMAP`, matching the ANSI shared library
 - Freeing the last connection that uses a custom endpoint monitor no longer blocks until the monitor's refresh interval, or its 5-minute back-off after an authorization failure
 - Writer failover reconnecting to the old writer, now a reader, and failing with `08S01` when it started just after the `IGNORE_TOPOLOGY_REQUEST_MS` window ended. The initial connection no longer starts that window, writer failover retries until `FAILOVER_TIMEOUT_MS`, and a failed writer failover no longer stays connected to a reader
+- Freeing the last connection that uses a custom endpoint monitor no longer blocks until the monitor's refresh interval, or its 5-minute back-off after an authorization failure, when the monitor is waiting to retry after an error
 
 ## [1.3.1] - 2026-09-08
 
