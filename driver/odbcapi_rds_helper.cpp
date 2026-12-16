@@ -315,6 +315,7 @@ SQLRETURN RDS_SQLSetEnvAttr(
     SQLRETURN ret = SQL_SUCCESS;
 
     const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+    ClearError(env);
 
     // Track new value
     env->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
@@ -376,28 +377,49 @@ SQLRETURN RDS_SQLEndTran(
                 const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
                 ClearError(env);
 
+                // Each connection's transaction ends, even after one fails; the first error is the result. A
+                // connection that is not connected has no transaction to end; a connected one that lost its
+                // base driver handle, as after a failed failover, is an error.
                 for (DBC* dbc : env->dbc_list) {
-                    // TODO - May need enhanced error handling due to multiple DBCs
-                    //   Should error out on the first?
                     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+                    if (CONN_NOT_CONNECTED == dbc->conn_status) {
+                        continue;
+                    }
+                    if (!HasWrappedHandle(dbc)) {
+                        ClearError(dbc);
+                        dbc->err = std::make_unique<ErrInfo>("SQLEndTran - Connection not open", ERR_CONNECTION_NOT_OPEN);
+                        if (SQL_SUCCEEDED(ret)) {
+                            ret = SQL_ERROR;
+                        }
+                        continue;
+                    }
                     ClearError(dbc);
 
-                    if (!HasWrappedHandle(dbc)) {
-                        return SQL_INVALID_HANDLE;
-                    }
                     res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
                         SQL_HANDLE_DBC, dbc->wrapped_dbc, CompletionType
                     );
-                    ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
-                    if (SQL_SUCCEEDED(ret) && dbc) {
+                    const SQLRETURN dbc_ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+                    if (SQL_SUCCEEDED(dbc_ret) && dbc) {
                         dbc->transaction_status = TRANSACTION_CLOSED;
                     }
+                    if (!SQL_SUCCEEDED(dbc_ret) && SQL_SUCCEEDED(ret)) {
+                        ret = dbc_ret;
+                    }
+                }
+                // Before the base environment's call, so when only that call fails the base driver's own record still shows
+                if (!SQL_SUCCEEDED(ret)) {
+                    env->err = std::make_unique<ErrInfo>("SQLEndTran failed on one or more connections", ERR_TRANSACTION_STATE);
                 }
 
-                res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
-                    HandleType, env->wrapped_env, CompletionType
-                );
-                ret = RDS_ProcessLibRes(HandleType, env, res);
+                if (env->driver_lib_loader && env->wrapped_env) {
+                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
+                        HandleType, env->wrapped_env, CompletionType
+                    );
+                    const SQLRETURN env_ret = RDS_ProcessLibRes(HandleType, env, res);
+                    if (SQL_SUCCEEDED(ret)) {
+                        ret = env_ret;
+                    }
+                }
             }
             break;
         default:
@@ -695,8 +717,12 @@ SQLRETURN RDS_SQLSetConnectAttr(
     dbc->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
 
     if (SQL_ATTR_AUTOCOMMIT == Attribute) {
+        const bool was_auto_commit = dbc->auto_commit;
         dbc->auto_commit = reinterpret_cast<SQLPOINTER>(SQL_AUTOCOMMIT_ON) == ValuePtr;
-        dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
+        // Autocommit set on while already on changes nothing in psqlODBC, so a transaction opened with BEGIN stays open.
+        if (!was_auto_commit || !dbc->auto_commit) {
+            dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
+        }
     }
 
     return ret;

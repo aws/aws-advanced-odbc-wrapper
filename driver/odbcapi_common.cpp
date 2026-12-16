@@ -226,6 +226,17 @@ void ConvertBoundParamBuffersAfterExecute(STMT* stmt) {
 } // namespace
 #endif
 
+namespace {
+// Only the application's calls clear the environment's record; the wrapper also allocates its own connections on it
+void ClearEnvError(SQLHENV environment_handle) {
+    if (HasEnvAccess<ENV>(environment_handle)) {
+        ENV* env = static_cast<ENV*>(environment_handle);
+        const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+        ClearError(env);
+    }
+}
+} // namespace
+
 // Common ODBC Functions
 SQLRETURN SQL_API SQLAllocConnect(
     SQLHENV        EnvironmentHandle,
@@ -233,6 +244,7 @@ SQLRETURN SQL_API SQLAllocConnect(
 {
     return OdbcApiGuard::GuardedCall<ENV>("SQLAllocConnect", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLAllocConnect";
+        ClearEnvError(EnvironmentHandle);
         return RDS_AllocDbc(EnvironmentHandle, ConnectionHandle);
     });
 }
@@ -266,6 +278,7 @@ SQLRETURN SQL_API SQLAllocHandle(
                 ret = RDS_AllocEnv(OutputHandlePtr);
                 break;
             case SQL_HANDLE_DBC:
+                ClearEnvError(InputHandle);
                 ret = RDS_AllocDbc(InputHandle, OutputHandlePtr);
                 break;
             case SQL_HANDLE_STMT:
