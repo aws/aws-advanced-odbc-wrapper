@@ -62,10 +62,12 @@ protected:
     std::shared_ptr<Aws::STS::STSClient> sts_client_;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
+    // Used to hash cache key secret to it is not in plain text.
     static std::string HashCacheKeySecret(const std::string& value);
 
 private:
     void ParseIdpConfig(const std::map<std::string, std::string> &connection_attributes);
+    // Create cache key based on scope and credentials identity.
     std::string BuildCacheKey();
 
     // Process-wide cache of assumed-role credentials, keyed with scope and identity. Guards the

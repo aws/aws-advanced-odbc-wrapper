@@ -30,8 +30,7 @@
 namespace {
 constexpr size_t HMAC_SECRET_LENGTH = 32;
 
-// Random per-process key. Never stored or logged, so a leaked cache key can't be
-// dictionary-attacked offline.
+// Random per-process key. Never stored or logged.
 Aws::Utils::ByteBuffer GenerateHmacSecret() {
     Aws::Utils::ByteBuffer buffer(HMAC_SECRET_LENGTH);
     Aws::Utils::Crypto::CreateSecureRandomBytesImplementation()

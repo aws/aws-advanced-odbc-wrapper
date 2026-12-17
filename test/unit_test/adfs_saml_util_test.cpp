@@ -25,6 +25,18 @@
 #include "../../driver/driver.h"
 
 namespace {
+    class MockAdfsSamlUtil : public AdfsSamlUtil {
+    public:
+        using AdfsSamlUtil::AdfsSamlUtil;
+        MOCK_METHOD(std::string, GetSamlAssertion, (), (override));
+        MOCK_METHOD(Aws::Auth::AWSCredentials, GetAwsCredentials, (const std::string&), (override));
+    };
+
+    Aws::Auth::AWSCredentials Creds(const std::string& ak) {
+        return {ak, "secret", "session",
+            Aws::Utils::DateTime::Now() + std::chrono::hours(1)};
+    }
+
     const std::string IDP_ENDPOINT("endpoint.com");
     const std::string IDP_PORT("1234");
     const std::string IDP_ROLE_ARN("arn:aws:iam::012345678910:role/adfs_iam_role");
@@ -73,6 +85,7 @@ protected:
     void TearDown() override {
         if (mock_sts_client_) mock_sts_client_.reset();
         if (mock_http_client_) mock_http_client_.reset();
+        SamlUtil::ClearCredentialsCache();
     }
 };
 
@@ -169,4 +182,47 @@ TEST_F(AdfsSamlUtilTest, GetSamlAssertion_BadSamlResponse) {
     AdfsSamlUtil adfs_saml_util(conn_attr_, mock_http_client_, mock_sts_client_);
     std::string adfs_saml = adfs_saml_util.GetSamlAssertion();
     EXPECT_STREQ("", adfs_saml.c_str());
+}
+
+// Same user reuses cached credentials.
+TEST_F(AdfsSamlUtilTest, GetCredentials_SameIdentity_ReusesCache) {
+    MockAdfsSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    MockAdfsSamlUtil b(conn_attr_, mock_http_client_, mock_sts_client_);
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Return("saml"));
+    EXPECT_CALL(a, GetAwsCredentials("saml")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).Times(0);
+
+    EXPECT_EQ("ak_a", a.GetCredentials().GetAWSAccessKeyId());
+    EXPECT_EQ("ak_a", b.GetCredentials().GetAWSAccessKeyId());
+}
+
+// Credentials for the same role are not reused for a different user
+TEST_F(AdfsSamlUtilTest, GetCredentials_DifferentUser_SameRole_DoesNotReuse) {
+    MockAdfsSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    auto other_credentials = conn_attr_;
+    other_credentials[KEY_IDP_USERNAME] = "other_user";
+    MockAdfsSamlUtil b(other_credentials, mock_http_client_, mock_sts_client_);
+
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Return("saml_a"));
+    EXPECT_CALL(a, GetAwsCredentials("saml_a")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).WillOnce(testing::Return("saml_b"));
+    EXPECT_CALL(b, GetAwsCredentials("saml_b")).WillOnce(testing::Return(Creds("ak_b")));
+
+    EXPECT_EQ("ak_a", a.GetCredentials().GetAWSAccessKeyId());
+    EXPECT_EQ("ak_b", b.GetCredentials().GetAWSAccessKeyId());
+}
+
+TEST_F(AdfsSamlUtilTest, GetCredentials_DifferentPassword_SameRole_DoesNotReuse) {
+    MockAdfsSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    auto other_credentials = conn_attr_;
+    other_credentials[KEY_IDP_PASSWORD] = "different_password";
+    MockAdfsSamlUtil b(other_credentials, mock_http_client_, mock_sts_client_);
+
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Return("saml_a"));
+    EXPECT_CALL(a, GetAwsCredentials("saml_a")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).WillOnce(testing::Return("saml_b"));
+    EXPECT_CALL(b, GetAwsCredentials("saml_b")).WillOnce(testing::Return(Creds("ak_b")));
+
+    EXPECT_EQ("ak_a", a.GetCredentials().GetAWSAccessKeyId());
+    EXPECT_EQ("ak_b", b.GetCredentials().GetAWSAccessKeyId());
 }

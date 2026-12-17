@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The ADFS and Okta Authentication Plugins no longer reuse cached SAML credentials across identities. The cache key now includes the identity-provider inputs that created each entry, and SAML connections no longer wait for another connection's IdP sign-in to finish
+- The ADFS and Okta Authentication Plugins now cache SAML credentials per IdP configuration instead of per role ARN, and connections no longer wait for another connection's IdP sign-in to finish, so connections opened at the same time with no cached credentials may each sign in
 - Failover and host selection through a custom endpoint now stay limited to the custom endpoint's members after 15 minutes without a host selection. The member list expired and was not published again until the custom endpoint changed, so a later failover could connect to any instance of the cluster
 - Custom endpoint member lists are now tracked per custom endpoint instead of per cluster ID. Connections with the same `CLUSTER_ID` through different custom endpoints, or through a custom endpoint and another endpoint of the cluster, no longer restrict failover to each other's instances, and member list changes keep reaching open connections after the connection that started monitoring the endpoint closes
 - Debug builds no longer log the generated IAM authentication token [(PR #167)](https://github.com/aws/aws-advanced-odbc-wrapper/pull/167)

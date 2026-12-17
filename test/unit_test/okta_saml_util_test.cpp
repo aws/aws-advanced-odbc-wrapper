@@ -15,6 +15,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <future>
 #include <map>
 
 #include "auth_mock_objects.h"
@@ -25,6 +27,18 @@
 #include "../../driver/driver.h"
 
 namespace {
+    class MockOktaSamlUtil : public OktaSamlUtil {
+    public:
+        using OktaSamlUtil::OktaSamlUtil;
+        MOCK_METHOD(std::string, GetSamlAssertion, (), (override));
+        MOCK_METHOD(Aws::Auth::AWSCredentials, GetAwsCredentials, (const std::string&), (override));
+    };
+
+    Aws::Auth::AWSCredentials Creds(const std::string& ak) {
+        return {ak, "secret", "session",
+            Aws::Utils::DateTime::Now() + std::chrono::hours(1)};
+    }
+
     const std::string IDP_ENDPOINT("endpoint.com");
     const std::string IDP_PORT("1234");
     const std::string IDP_ROLE_ARN("arn:aws:iam::012345678910:role/okta_iam_role");
@@ -70,6 +84,7 @@ protected:
     void TearDown() override {
         if (mock_sts_client_) mock_sts_client_.reset();
         if (mock_http_client_) mock_http_client_.reset();
+        SamlUtil::ClearCredentialsCache();
     }
 };
 
@@ -168,4 +183,83 @@ TEST_F(OktaSamlUtilTest, GetSamlAssertion_BadSamlResponse) {
     OktaSamlUtil okta_saml_util(conn_attr_, mock_http_client_, mock_sts_client_);
     std::string okta_saml = okta_saml_util.GetSamlAssertion();
     EXPECT_STREQ("", okta_saml.c_str());
+}
+
+// Same user reuses cached credentials.
+TEST_F(OktaSamlUtilTest, GetCredentials_SameIdentity_ReusesCache) {
+    MockOktaSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    MockOktaSamlUtil b(conn_attr_, mock_http_client_, mock_sts_client_);
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Return("saml"));
+    EXPECT_CALL(a, GetAwsCredentials("saml")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).Times(0);
+
+    EXPECT_EQ("ak_a", a.GetCredentials().GetAWSAccessKeyId());
+    EXPECT_EQ("ak_a", b.GetCredentials().GetAWSAccessKeyId());
+}
+
+// Credentials for the same role are not reused for a different user
+TEST_F(OktaSamlUtilTest, GetCredentials_DifferentUser_SameRole_DoesNotReuse) {
+    MockOktaSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    auto other_credentials = conn_attr_;
+    other_credentials[KEY_IDP_USERNAME] = "other_user";
+    MockOktaSamlUtil b(other_credentials, mock_http_client_, mock_sts_client_);
+
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Return("saml_a"));
+    EXPECT_CALL(a, GetAwsCredentials("saml_a")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).WillOnce(testing::Return("saml_b"));
+    EXPECT_CALL(b, GetAwsCredentials("saml_b")).WillOnce(testing::Return(Creds("ak_b")));
+
+    EXPECT_EQ("ak_a", a.GetCredentials().GetAWSAccessKeyId());
+    EXPECT_EQ("ak_b", b.GetCredentials().GetAWSAccessKeyId());
+}
+
+TEST_F(OktaSamlUtilTest, GetCredentials_DifferentPassword_SameRole_DoesNotReuse) {
+    MockOktaSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    auto other_credentials = conn_attr_;
+    other_credentials[KEY_IDP_PASSWORD] = "different_password";
+    MockOktaSamlUtil b(other_credentials, mock_http_client_, mock_sts_client_);
+
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Return("saml_a"));
+    EXPECT_CALL(a, GetAwsCredentials("saml_a")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).WillOnce(testing::Return("saml_b"));
+    EXPECT_CALL(b, GetAwsCredentials("saml_b")).WillOnce(testing::Return(Creds("ak_b")));
+
+    EXPECT_EQ("ak_a", a.GetCredentials().GetAWSAccessKeyId());
+    EXPECT_EQ("ak_b", b.GetCredentials().GetAWSAccessKeyId());
+}
+
+// Second user's sign in does not get blocked by first user signing in slowly
+TEST_F(OktaSamlUtilTest, GetCredentials_SlowSignIn_DoesNotBlockOtherIdentity) {
+    MockOktaSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    auto other_credentials = conn_attr_;
+    other_credentials[KEY_IDP_USERNAME] = "other_user";
+    MockOktaSamlUtil b(other_credentials, mock_http_client_, mock_sts_client_);
+
+    std::promise<void> a_entered;
+    std::promise<void> release_a;
+    auto release_a_future = release_a.get_future().share();
+
+    // a signs in and gets stuck in GetSamlAssertion.
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Invoke([&]() {
+        a_entered.set_value();
+        release_a_future.wait();
+        return std::string("saml_a");
+    }));
+    EXPECT_CALL(a, GetAwsCredentials("saml_a")).WillOnce(testing::Return(Creds("ak_a")));
+    EXPECT_CALL(b, GetSamlAssertion()).WillOnce(testing::Return("saml_b"));
+    EXPECT_CALL(b, GetAwsCredentials("saml_b")).WillOnce(testing::Return(Creds("ak_b")));
+
+    auto future_a = std::async(std::launch::async, [&]() { return a.GetCredentials().GetAWSAccessKeyId(); });
+    // a is now inside its sign-in.
+    a_entered.get_future().wait();
+
+    auto future_b = std::async(std::launch::async, [&]() { return b.GetCredentials().GetAWSAccessKeyId(); });
+    // b finishes while a is still blocked. Waits for maximum of 5 seconds.
+    auto b_status = future_b.wait_for(std::chrono::seconds(5));
+
+    // Always release a to prevent deadlocked test.
+    release_a.set_value();
+    EXPECT_EQ(std::future_status::ready, b_status) << "b was blocked by a's in-progress sign-in";
+    EXPECT_EQ("ak_b", future_b.get());
+    EXPECT_EQ("ak_a", future_a.get());
 }
