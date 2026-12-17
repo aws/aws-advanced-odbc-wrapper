@@ -50,6 +50,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/default_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_guard_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/full_service_container_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/iam_auth_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/map_utils_test.cpp
@@ -71,6 +72,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/sliding_cache_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sql_query_analyzer_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sso_browser_login_util_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/substitute_connect_routing_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/transaction_tracking_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/topology_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
