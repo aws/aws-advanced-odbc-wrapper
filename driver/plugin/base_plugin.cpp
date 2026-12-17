@@ -107,6 +107,30 @@ SQLRETURN BasePlugin::ExecuteNext(
 }
 
 // codechecker_suppress [misc-no-recursion]
+SQLRETURN BasePlugin::SetConnectAttr(
+    SQLHDBC        ConnectionHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     StringLength)
+{
+    return SetConnectAttrNext(ConnectionHandle, Attribute, ValuePtr, StringLength);
+}
+
+// codechecker_suppress [misc-no-recursion]
+SQLRETURN BasePlugin::SetConnectAttrNext(
+    SQLHDBC        ConnectionHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     StringLength)
+{
+    // End of chain: the attribute has already been applied, nothing left to do.
+    if (!next_plugin_ || next_plugin_.get() == this) {
+        return SQL_SUCCESS;
+    }
+    return next_plugin_->SetConnectAttr(ConnectionHandle, Attribute, ValuePtr, StringLength);
+}
+
+// codechecker_suppress [misc-no-recursion]
 void BasePlugin::ReleaseResources() {
     if (next_plugin_ && next_plugin_.get() != this) {
         next_plugin_->ReleaseResources();

@@ -725,6 +725,14 @@ SQLRETURN RDS_SQLSetConnectAttr(
         }
     }
 
+    // Let plugins react to the attribute (e.g. read/write splitting on SQL_ATTR_ACCESS_MODE)
+    if (SQL_SUCCEEDED(ret) && dbc->wrapped_dbc && dbc->plugin_head) {
+        const SQLRETURN hook_ret = dbc->plugin_head->SetConnectAttr(ConnectionHandle, Attribute, ValuePtr, StringLength);
+        if (!SQL_SUCCEEDED(hook_ret)) {
+            ret = hook_ret;
+        }
+    }
+
     return ret;
 }
 

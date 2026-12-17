@@ -226,3 +226,50 @@ TEST_F(ReadWriteSplittingPluginTest, RefreshAndStoreTopology_EmptyHosts_ReturnsE
     SQLRETURN ret = plugin->RefreshAndStoreTopology();
     EXPECT_EQ(ret, SQL_ERROR);
 }
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadOnly_SwitchesToReader) {
+    auto plugin = MakePlugin();
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    DBC* reader_dbc = new DBC();
+    reader_dbc->env = &env_;
+    reader_dbc->wrapped_dbc = fake_reader_hdbc_;
+    reader_dbc->plugin_head = nullptr;
+
+    ON_CALL(*mock_odbc_helper_, AllocDbc(_, _))
+        .WillByDefault([reader_dbc](SQLHENV&, SQLHDBC& hdbc) -> SQLRETURN {
+            hdbc = static_cast<SQLHDBC>(reader_dbc);
+            return SQL_SUCCESS;
+        });
+    ON_CALL(*mock_next_plugin_, Connect(_, _, _, _, _, _)).WillByDefault(Return(SQL_SUCCESS));
+
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_ONLY)), 0);
+    EXPECT_TRUE(SQL_SUCCEEDED(ret));
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_reader_hdbc_);
+}
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadWrite_OnWriter_NoSwitch) {
+    auto plugin = MakePlugin();
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    EXPECT_CALL(*mock_plugin_service_, SetCurrentHostInfo(_)).Times(0);
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_WRITE)), 0);
+    EXPECT_TRUE(SQL_SUCCEEDED(ret));
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_writer_hdbc_);
+}
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_OtherAttribute_NoSwitch) {
+    auto plugin = MakePlugin();
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    EXPECT_CALL(*mock_plugin_service_, SetCurrentHostInfo(_)).Times(0);
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_AUTOCOMMIT, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_AUTOCOMMIT_ON)), 0);
+    EXPECT_TRUE(SQL_SUCCEEDED(ret));
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_writer_hdbc_);
+}
