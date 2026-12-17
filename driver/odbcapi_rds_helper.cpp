@@ -2256,7 +2256,8 @@ SQLRETURN RDS_SQLGetInfo(
                             static_cast<size_t>(BufferLength));
                         odbc_helper->AdjustByteLength(StringLengthPtr);
                     } else if (InfoValuePtr) {
-                        std::memcpy(InfoValuePtr, info_buf.data(), static_cast<size_t>(BufferLength) * sizeof(SQLTCHAR));
+                        // BufferLength counts bytes, so copy at most that many
+                        std::memcpy(InfoValuePtr, info_buf.data(), static_cast<size_t>(BufferLength));
                     }
                     return RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
                 }
