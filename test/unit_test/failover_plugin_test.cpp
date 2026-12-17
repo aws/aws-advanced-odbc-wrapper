@@ -162,6 +162,34 @@ private:
     std::map<std::string, HOST_ROLE> roles_;
 };
 
+// Reports each instance's roles in order, then keeps reporting the last one. Lets a role query fail and then succeed.
+class SequencedRoleHostListProvider : public HostListProvider {
+public:
+    explicit SequencedRoleHostListProvider(std::map<std::string, std::vector<HOST_ROLE>> roles)
+        : HostListProvider("test-cluster"), roles_(std::move(roles)) {}
+
+    HOST_ROLE GetConnectionRole(SQLHDBC hdbc) override {
+        const std::string host = static_cast<DBC*>(hdbc)->conn_attr.at(KEY_SERVER);
+        const std::vector<HOST_ROLE>& sequence = roles_.at(host);
+        const size_t call = calls_[host]++;
+        return sequence[std::min(call, sequence.size() - 1)];
+    }
+
+private:
+    std::map<std::string, std::vector<HOST_ROLE>> roles_;
+    std::map<std::string, size_t> calls_;
+};
+
+class FirstHostSelector : public HostSelector {
+public:
+    HostInfo GetHost(std::vector<HostInfo> hosts, bool /* is_writer */, std::unordered_map<std::string, std::string> /* properties */) override {
+        if (hosts.empty()) {
+            throw std::runtime_error("No hosts");
+        }
+        return hosts.front();
+    }
+};
+
 class WriterHostSelector : public HostSelector {
 public:
     HostInfo GetHost(std::vector<HostInfo> hosts, bool is_writer, std::unordered_map<std::string, std::string> /* properties */) override {
@@ -193,6 +221,7 @@ public:
     }
     std::shared_ptr<HostListProvider> GetHostListProvider() override { return host_list_provider; }
     std::shared_ptr<HostSelector> GetHostSelector() override { return test_host_selector_; }
+    void SetHostSelector(const std::shared_ptr<HostSelector>& selector) { test_host_selector_ = selector; }
     std::shared_ptr<Dialect> GetDialect() override { return test_dialect_; }
     std::shared_ptr<OdbcHelper> GetOdbcHelper() override { return test_odbc_helper_; }
     std::string GetClusterId() override { return "test-cluster"; }
@@ -215,6 +244,7 @@ class TestFailoverPlugin : public FailoverPlugin {
 public:
     using FailoverPlugin::FailoverPlugin;
     using FailoverPlugin::FailoverWriter;
+    using FailoverPlugin::FailoverReader;
 };
 
 }  // namespace
@@ -284,4 +314,75 @@ TEST_F(FailoverWriterTest, OnlyReaderFound_DisconnectsAndFailsAtTimeout) {
     }
     EXPECT_FALSE(IsConnected());
     EXPECT_FALSE(service_->current_host.has_value());
+}
+
+class FailoverReaderTest : public FailoverWriterTest {
+protected:
+    void SetUp() override {
+        FailoverWriterTest::SetUp();
+        service_->SetHostSelector(std::make_shared<FirstHostSelector>());
+    }
+
+    void UseRoles(std::map<std::string, std::vector<HOST_ROLE>> roles) {
+        service_->host_list_provider = std::make_shared<SequencedRoleHostListProvider>(std::move(roles));
+    }
+};
+
+// The role query fails on the first reader, so STRICT_READER disconnects it and the original writer is not accepted
+// when its role is unknown. The reader is retried on the next pass.
+TEST_F(FailoverReaderTest, StrictReader_UnknownReaderRole_RetriesHost) {
+    dbc_.conn_attr[KEY_FAILOVER_MODE] = VALUE_FAILOVER_MODE_STRICT_READER;
+    service_->topologies = {UPDATED_TOPOLOGY};  // OLD_WRITER is a reader, NEW_WRITER is the writer
+    UseRoles({{OLD_WRITER, {UNKNOWN, READER}}, {NEW_WRITER, {WRITER}}});
+    const auto plugin = CreatePlugin(std::chrono::seconds(10));
+
+    EXPECT_TRUE(plugin->FailoverReader(&dbc_));
+
+    EXPECT_EQ((std::vector<std::string>{OLD_WRITER, NEW_WRITER, OLD_WRITER}), connect_plugin_.attempts);
+    EXPECT_TRUE(IsConnected());
+    ASSERT_TRUE(service_->current_host.has_value());
+    EXPECT_EQ(OLD_WRITER, service_->current_host->GetHost());
+}
+
+// Without STRICT_READER, a reader whose role cannot be determined is still not accepted.
+TEST_F(FailoverReaderTest, ReaderOrWriter_UnknownRoles_NotAccepted) {
+    dbc_.conn_attr[KEY_FAILOVER_MODE] = VALUE_FAILOVER_MODE_READER_OR_WRITER;
+    service_->topologies = {UPDATED_TOPOLOGY};
+    UseRoles({{OLD_WRITER, {UNKNOWN}}, {NEW_WRITER, {UNKNOWN}}});
+    const auto plugin = CreatePlugin(std::chrono::milliseconds(300));
+
+    EXPECT_FALSE(plugin->FailoverReader(&dbc_));
+
+    EXPECT_GT(connect_plugin_.attempts.size(), 2u);
+    EXPECT_FALSE(IsConnected());
+    EXPECT_FALSE(service_->current_host.has_value());
+}
+
+// The original writer is only tried as a demoted reader. STRICT_READER does not accept it while its role is unknown.
+TEST_F(FailoverReaderTest, StrictReader_UnknownOriginalWriterRole_NotAccepted) {
+    dbc_.conn_attr[KEY_FAILOVER_MODE] = VALUE_FAILOVER_MODE_STRICT_READER;
+    service_->topologies = {{HostInfo(OLD_WRITER, 5432, UP, WRITER)}};
+    UseRoles({{OLD_WRITER, {UNKNOWN}}});
+    const auto plugin = CreatePlugin(std::chrono::milliseconds(300));
+
+    EXPECT_FALSE(plugin->FailoverReader(&dbc_));
+
+    EXPECT_GT(connect_plugin_.attempts.size(), 1u);
+    EXPECT_FALSE(IsConnected());
+    EXPECT_FALSE(service_->current_host.has_value());
+}
+
+// The original writer is retried after an unknown role and accepted once it reports it was demoted to a reader.
+TEST_F(FailoverReaderTest, UnknownOriginalWriterRole_RetriesUntilDemoted) {
+    dbc_.conn_attr[KEY_FAILOVER_MODE] = VALUE_FAILOVER_MODE_STRICT_READER;
+    service_->topologies = {{HostInfo(OLD_WRITER, 5432, UP, WRITER)}};
+    UseRoles({{OLD_WRITER, {UNKNOWN, READER}}});
+    const auto plugin = CreatePlugin(std::chrono::seconds(10));
+
+    EXPECT_TRUE(plugin->FailoverReader(&dbc_));
+
+    EXPECT_EQ((std::vector<std::string>{OLD_WRITER, OLD_WRITER}), connect_plugin_.attempts);
+    EXPECT_TRUE(IsConnected());
+    ASSERT_TRUE(service_->current_host.has_value());
+    EXPECT_EQ(OLD_WRITER, service_->current_host->GetHost());
 }

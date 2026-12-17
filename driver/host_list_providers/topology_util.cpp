@@ -44,13 +44,36 @@ HOST_ROLE TopologyUtil::GetConnectionRole(SQLHDBC hdbc) {
     bool is_reader = false;
     SQLLEN len = 0;
 
-    const RdsLibResult res = this->odbc_helper_->BaseAllocStmt(&dbc->wrapped_dbc, &stmt);
-    if (SQL_SUCCEEDED(res.fn_result)) {
-        this->odbc_helper_->ExecDirect(&stmt, dialect_->GetIsReaderQuery());
-        this->odbc_helper_->BindCol(&stmt, IS_READER_COL, SQL_BIT, &is_reader, sizeof(is_reader), &len);
-        this->odbc_helper_->Fetch(&stmt);
-        this->odbc_helper_->BaseFreeStmt(&stmt);
+    RdsLibResult res = this->odbc_helper_->BaseAllocStmt(&dbc->wrapped_dbc, &stmt);
+    if (!SQL_SUCCEEDED(res.fn_result)) {
+        LOG(WARNING) << "GetConnectionRole failed to determine the connection role. Step: BaseAllocStmt"
+                     << ", Return code: " << res.fn_result
+                     << ", function loaded: " << (res.fn_load_success ? "true" : "false");
+        return UNKNOWN;
     }
+
+    const char* step = "ExecDirect";
+    res = this->odbc_helper_->ExecDirect(&stmt, dialect_->GetIsReaderQuery());
+    if (SQL_SUCCEEDED(res.fn_result)) {
+        step = "BindCol";
+        res = this->odbc_helper_->BindCol(&stmt, IS_READER_COL, SQL_BIT, &is_reader, sizeof(is_reader), &len);
+    }
+    if (SQL_SUCCEEDED(res.fn_result)) {
+        step = "Fetch";
+        res = this->odbc_helper_->Fetch(&stmt);
+    }
+
+    if (!SQL_SUCCEEDED(res.fn_result)) {
+        // Read the diagnostic before the statement handle is freed.
+        const std::string error_msg = this->odbc_helper_->GetStmtErrorMessage(stmt);
+        this->odbc_helper_->BaseFreeStmt(&stmt);
+        LOG(WARNING) << "GetConnectionRole failed to determine the connection role. Step: " << step
+                     << ", Return code: " << res.fn_result
+                     << ", function loaded: " << (res.fn_load_success ? "true" : "false")
+                     << ", Message: " << (error_msg.empty() ? "<none>" : error_msg);
+        return UNKNOWN;
+    }
+    this->odbc_helper_->BaseFreeStmt(&stmt);
 
     return is_reader ? READER : WRITER;
 }
