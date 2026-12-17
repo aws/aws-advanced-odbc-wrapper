@@ -786,6 +786,12 @@ SQLRETURN SQL_API SQLDisconnect(
             RDS_FreeStmt(stmt, SQL_DROP);
         }
         dbc->stmt_list.clear();
+        // and explicit descriptors, which hold handles into the connection being disconnected
+        const std::list<DESC*> desc_list = dbc->desc_list;
+        for (DESC* desc : desc_list) {
+            RDS_FreeDesc(desc);
+        }
+        dbc->desc_list.clear();
 
         // Clean up plugin internal connections before disconnecting main handle
         if (dbc->plugin_head) {
