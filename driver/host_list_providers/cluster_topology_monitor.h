@@ -25,7 +25,9 @@
 #include <condition_variable>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -102,7 +104,7 @@ private:
     // Track Update Request
     std::atomic<bool> request_update_topology_;
     std::mutex request_update_topology_mutex_;
-    std::condition_variable request_update_topology_cv_;
+    std::condition_variable_any request_update_topology_cv_;
     const std::chrono::milliseconds TOPOLOGY_REQUEST_WAIT_MS = std::chrono::milliseconds(50);
 
     // Track Topology Updated
@@ -127,8 +129,9 @@ private:
     std::chrono::steady_clock::time_point epoch_;
 
     // Main Thread
-    std::shared_ptr<std::thread> monitoring_thread_;
-    std::atomic<bool> is_running_;
+    std::mutex start_mutex_;
+    std::stop_source stop_source_;
+    std::jthread monitoring_thread_;
     // Children / Node Threads
     std::map<std::string, std::shared_ptr<NodeMonitoringThread>> node_monitoring_threads_;
     std::atomic<bool> node_threads_stop_;
@@ -166,8 +169,8 @@ public:
     ~NodeMonitoringThread();
 
 private:
-    void Run();
-    void MonitorLoop();
+    void Run(std::stop_token stop_token);
+    void MonitorLoop(std::stop_token stop_token);
     void HandleReconnect();
     void HandleWriterConn();
     void HandleReaderConn();
@@ -178,12 +181,16 @@ private:
     std::shared_ptr<HostInfo> host_info_;
     std::shared_ptr<HostInfo> writer_host_info_;
     bool writer_changed_ = false;
-    std::shared_ptr<std::thread> node_thread_;
     SQLHDBC hdbc_ = SQL_NULL_HDBC;
     bool reader_update_topology_ = false;
     std::shared_ptr<OdbcHelper> odbc_helper_;
 
-    const uint32_t THREAD_SLEEP_MS_ = 100;
+    const std::chrono::milliseconds THREAD_SLEEP_MS_ = std::chrono::milliseconds(100);
+    std::mutex sleep_mutex_;
+    std::condition_variable_any sleep_cv_;
+
+    // Declared last so it is joined first, before the members it uses are destroyed.
+    std::jthread node_thread_;
 };
 
 #endif // CLUSTER_TOPOLOGY_MONITOR_H

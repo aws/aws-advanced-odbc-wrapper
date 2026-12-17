@@ -55,16 +55,14 @@ CustomEndpointMonitor::CustomEndpointMonitor(
         max_refresh_rate_ms_ = refresh_rate_ms_;
     }
     AwsSdkHelper::Init();
-    is_running_.store(true);
-    this->monitoring_thread_ = std::make_shared<std::thread>(&CustomEndpointMonitor::Run, this);
+    this->monitoring_thread_ = std::jthread([this] { this->Run(); });
 }
 
 CustomEndpointMonitor::~CustomEndpointMonitor() {
     Stop();
-    if (monitoring_thread_ && monitoring_thread_->joinable()) {
-        monitoring_thread_->join();
+    if (monitoring_thread_.joinable()) {
+        monitoring_thread_.join();
     }
-    monitoring_thread_ = nullptr;
     if (sdk_initialized_) {
         AwsSdkHelper::Shutdown();
     }
@@ -72,13 +70,12 @@ CustomEndpointMonitor::~CustomEndpointMonitor() {
 
 void CustomEndpointMonitor::Run() {
     // An error must not permanently end endpoint monitoring; rebuild the client and retry after a delay.
-    while (is_running_.load()) {
+    while (!stop_source_.stop_requested()) {
         if (RunGuarded("Custom Endpoint Monitor", [this] { this->MonitorLoop(); })) {
             break;
         }
         DelayMonitorThread(refresh_rate_ms_);
     }
-    is_running_.store(false);
 }
 
 void CustomEndpointMonitor::MonitorLoop() {
@@ -105,7 +102,7 @@ void CustomEndpointMonitor::MonitorLoop() {
         Aws::RDS::Model::DescribeDBClusterEndpointsRequest request;
         request.SetDBClusterEndpointIdentifier(this->endpoint_identifier_);
 
-        while (is_running_.load()) {
+        while (!stop_source_.stop_requested()) {
             const std::chrono::time_point start = std::chrono::steady_clock::now();
             const auto response = rds_client.DescribeDBClusterEndpoints(request);
             if (response.IsSuccess()) {
@@ -157,25 +154,14 @@ void CustomEndpointMonitor::MonitorLoop() {
 }
 
 void CustomEndpointMonitor::Stop() {
-    is_running_.store(false);
-
-    // Wake the monitor thread if it is waiting out its refresh interval
-    {
-        const std::lock_guard<std::mutex> lock(stop_mutex_);
-    }
-    stop_cv_.notify_all();
+    // Also wakes a thread waiting in DelayMonitorThread
+    stop_source_.request_stop();
 }
 
 void CustomEndpointMonitor::DelayMonitorThread(const std::chrono::nanoseconds duration) {
-    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + duration;
     std::unique_lock<std::mutex> lock(stop_mutex_);
-    while (is_running_.load()) {
-        const std::chrono::steady_clock::time_point curr_time = std::chrono::steady_clock::now();
-        if (curr_time >= end) {
-            break;
-        }
-        stop_cv_.wait_for(lock, STOP_WAIT_MS);
-    }
+    // Returns early once stop is requested; the predicate never ends the wait itself.
+    stop_cv_.wait_for(lock, stop_source_.get_token(), duration, [] { return false; });
 }
 
 bool CustomEndpointMonitor::PublishHostFilter(const std::string& endpoint, const HostFilter& filter) {

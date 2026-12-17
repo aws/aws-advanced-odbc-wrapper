@@ -14,6 +14,8 @@
 
 #include "cluster_topology_monitor.h"
 
+#include <algorithm>
+
 #include <sqlext.h>
 
 #include "topology_util.h"
@@ -76,7 +78,7 @@ ClusterTopologyMonitor::ClusterTopologyMonitor(
 }
 
 ClusterTopologyMonitor::~ClusterTopologyMonitor() {
-    is_running_.store(false);
+    stop_source_.request_stop();
     node_threads_stop_.store(true);
 
     // Notify node threads if they are stuck waiting
@@ -87,10 +89,9 @@ ClusterTopologyMonitor::~ClusterTopologyMonitor() {
     request_update_topology_cv_.notify_all();
 
     // Close main monitor
-    if (monitoring_thread_ && monitoring_thread_->joinable()) {
-        monitoring_thread_->join();
+    if (monitoring_thread_.joinable()) {
+        monitoring_thread_.join();
     }
-    monitoring_thread_ = nullptr;
 
     // Cleanup Handles
     const std::lock_guard hdbc_lock(hdbc_mutex_);
@@ -159,17 +160,16 @@ std::vector<HostInfo> ClusterTopologyMonitor::ForceRefresh(SQLHDBC hdbc, const s
 }
 
 void ClusterTopologyMonitor::StartMonitor() {
-    bool expected = false;
-    if (is_running_.compare_exchange_strong(expected, true)) {
+    const std::lock_guard<std::mutex> lock(start_mutex_);
+    if (!monitoring_thread_.joinable() && !stop_source_.stop_requested()) {
         plugin_head_ = this->plugin_service_->GetPluginChain();
-        is_running_.store(true);
-        this->monitoring_thread_ = std::make_shared<std::thread>(&ClusterTopologyMonitor::Run, this);
+        this->monitoring_thread_ = std::jthread([this] { this->Run(); });
     }
 }
 
 void ClusterTopologyMonitor::Run() {
     // An error must not permanently end topology monitoring; restart the loop after a delay.
-    while (is_running_.load()) {
+    while (!stop_source_.stop_requested()) {
         if (RunGuarded("Cluster Topology Main Monitor", [this] { this->MonitorLoop(); })) {
             break;
         }
@@ -181,7 +181,7 @@ void ClusterTopologyMonitor::Run() {
 void ClusterTopologyMonitor::MonitorLoop() {
     {
         LOG(INFO) << "Start cluster topology monitoring thread for " << cluster_id_;
-        while (is_running_.load()) {
+        while (!stop_source_.stop_requested()) {
             bool should_handle_topology_timing = true;
             // Panic if main monitor is not connected to the writer instance
             if (InPanicMode()) {
@@ -194,7 +194,6 @@ void ClusterTopologyMonitor::MonitorLoop() {
             }
         }
         LOG(INFO) << "Stop cluster topology monitoring thread for " << cluster_id_;
-        is_running_.store(false);
     }
 }
 
@@ -241,12 +240,13 @@ void ClusterTopologyMonitor::DelayMainThread(bool use_high_refresh_rate) {
         std::chrono::milliseconds(high_refresh_rate_ms_) :
         std::chrono::milliseconds(refresh_rate_ms_));
     std::unique_lock<std::mutex> request_lock(request_update_topology_mutex_);
-    do {
-        request_update_topology_cv_.wait_for(request_lock, TOPOLOGY_REQUEST_WAIT_MS);
-        curr_time = std::chrono::steady_clock::now();
-    } while (!request_update_topology_.load() &&
-        curr_time < end && is_running_.load()
-    );
+    // A request that is already pending only gets a short wait, so a loop that keeps failing to
+    // update the topology cannot spin. Otherwise wait out the delay. Either way, wake early when
+    // a request arrives or is fulfilled, or on stop.
+    const bool request_pending = request_update_topology_.load();
+    const auto wake_time = request_pending ? std::min(end, curr_time + TOPOLOGY_REQUEST_WAIT_MS) : end;
+    request_update_topology_cv_.wait_until(request_lock, stop_source_.get_token(), wake_time,
+        [this, request_pending] { return request_update_topology_.load() != request_pending; });
 }
 
 std::vector<HostInfo> ClusterTopologyMonitor::FetchTopologyUpdateCache(const SQLHDBC hdbc) {
@@ -515,17 +515,15 @@ ClusterTopologyMonitor::NodeMonitoringThread::NodeMonitoringThread(
     DBC *init_dbc = static_cast<DBC*>(hdbc_);
     init_dbc->attr_map.insert_or_assign(SQL_ATTR_LOGIN_TIMEOUT, std::make_pair(reinterpret_cast<SQLPOINTER>(static_cast<intptr_t>(DEFAULT_TIMEOUT_SECONDS)), 0));
     init_dbc->attr_map.insert_or_assign(SQL_ATTR_CONNECTION_TIMEOUT, std::make_pair(reinterpret_cast<SQLPOINTER>(static_cast<intptr_t>(DEFAULT_TIMEOUT_SECONDS)), 0));
-    node_thread_ = std::make_shared<std::thread>(&NodeMonitoringThread::Run, this);
+    node_thread_ = std::jthread([this](std::stop_token stop_token) { this->Run(stop_token); });
     LOG(INFO) << "Started node monitoring for: " << this->host_info_->GetHost();
 }
 
 ClusterTopologyMonitor::NodeMonitoringThread::~NodeMonitoringThread() {
-    if (node_thread_) {
-        if (node_thread_->joinable()) {
-            node_thread_->join();
-        }
+    node_thread_.request_stop();
+    if (node_thread_.joinable()) {
+        node_thread_.join();
     }
-    node_thread_ = nullptr;
 
     // Main thread will clean up if this Node was used as a reader connection
     if (!reader_update_topology_ && hdbc_) {
@@ -534,8 +532,8 @@ ClusterTopologyMonitor::NodeMonitoringThread::~NodeMonitoringThread() {
     LOG(INFO) << "Finished node monitoring for: " << this->host_info_->GetHost();
 }
 
-void ClusterTopologyMonitor::NodeMonitoringThread::Run() {
-    RunGuarded("Node Monitoring Thread", [this] { this->MonitorLoop(); });
+void ClusterTopologyMonitor::NodeMonitoringThread::Run(std::stop_token stop_token) {
+    RunGuarded("Node Monitoring Thread", [this, &stop_token] { this->MonitorLoop(stop_token); });
 
     // Close any open connections / handles
     RunGuarded("Node Monitoring Thread cleanup", [this] {
@@ -546,7 +544,7 @@ void ClusterTopologyMonitor::NodeMonitoringThread::Run() {
     });
 }
 
-void ClusterTopologyMonitor::NodeMonitoringThread::MonitorLoop() {
+void ClusterTopologyMonitor::NodeMonitoringThread::MonitorLoop(std::stop_token stop_token) {
     const std::string thread_host = host_info_->GetHost();
     const auto updated_conn_str = main_monitor_->ConnForHost(thread_host);
     DBC* local_dbc = static_cast<DBC*>(hdbc_);
@@ -554,7 +552,7 @@ void ClusterTopologyMonitor::NodeMonitoringThread::MonitorLoop() {
     local_dbc->conn_attr = conn_info_;
     local_dbc->plugin_service = main_monitor_->plugin_service_;
     {
-        while (!main_monitor_->node_threads_stop_.load()) {
+        while (!stop_token.stop_requested() && !main_monitor_->node_threads_stop_.load()) {
             std::shared_ptr<Dialect> local_dialect;
             std::shared_ptr<TopologyUtil> local_topology_util;
             {
@@ -577,7 +575,8 @@ void ClusterTopologyMonitor::NodeMonitoringThread::MonitorLoop() {
                     HandleReaderConn();
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(THREAD_SLEEP_MS_));
+            std::unique_lock<std::mutex> sleep_lock(sleep_mutex_);
+            sleep_cv_.wait_for(sleep_lock, stop_token, THREAD_SLEEP_MS_, [] { return false; });
         }
     }
 }

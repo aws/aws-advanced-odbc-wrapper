@@ -15,11 +15,11 @@
 #ifndef CUSTOM_ENDPOINT_MONITOR_H_
 #define CUSTOM_ENDPOINT_MONITOR_H_
 
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include "../../util/plugin_service.h"
@@ -45,12 +45,16 @@ protected:
     // Tests can change the initial running status by passing in true or false, and set the refresh rate
     // Run() waits before retrying a failed MonitorLoop().
     explicit CustomEndpointMonitor(bool is_running, std::chrono::milliseconds refresh_rate_ms = std::chrono::milliseconds(0))
-        : is_running_(is_running), sdk_initialized_(false), refresh_rate_ms_(refresh_rate_ms) {}
+        : sdk_initialized_(false), refresh_rate_ms_(refresh_rate_ms) {
+        if (!is_running) {
+            stop_source_.request_stop();
+        }
+    }
 
-    // Marks the monitor as stopped and wakes the thread waiting in DelayMonitorThread.
+    // Requests the monitor to stop and wakes the thread waiting in DelayMonitorThread.
     void Stop();
 
-    // Waits up to `duration` in short intervals, returning early once the monitor is stopped.
+    // Waits up to `duration`, returning early once the monitor is stopped.
     void DelayMonitorThread(std::chrono::nanoseconds duration);
 
     // Publishes the endpoint's host filter to its connections, and returns whether it differs
@@ -63,10 +67,9 @@ private:
 
     static SlidingCacheMap<std::string, HostFilter> endpoint_cache_;
 
-    std::shared_ptr<std::thread> monitoring_thread_;
-    std::atomic<bool> is_running_;
+    std::stop_source stop_source_;
     std::mutex stop_mutex_;
-    std::condition_variable stop_cv_;
+    std::condition_variable_any stop_cv_;
     bool sdk_initialized_ = true;
 
     std::string endpoint_;
@@ -80,7 +83,9 @@ private:
     int exponential_backoff_rate_;
 
     const std::chrono::minutes UNAUTHORIZED_SLEEP_DIR = std::chrono::minutes(5);
-    const std::chrono::milliseconds STOP_WAIT_MS = std::chrono::milliseconds(50);
+
+    // Declared last so it is joined first, before the members it uses are destroyed.
+    std::jthread monitoring_thread_;
 };
 
 #endif // CUSTOM_ENDPOINT_MONITOR_H_

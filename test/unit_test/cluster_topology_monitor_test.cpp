@@ -84,6 +84,22 @@ protected:
     }
 };
 
+// Uses the real WaitForTopologyUpdate so a topology request can be left pending.
+class DelayTestClusterTopologyMonitor : public ClusterTopologyMonitor {
+public:
+    explicit DelayTestClusterTopologyMonitor(const std::shared_ptr<PluginService>& plugin_service)
+        : ClusterTopologyMonitor(
+            plugin_service,
+            nullptr,
+            {},
+            "test-cluster",
+            HostInfo("test-cluster.cluster-xyz.us-east-2.rds.amazonaws.com", 5432),
+            HostInfo("?.xyz.us-east-2.rds.amazonaws.com", 5432)) {}
+
+    using ClusterTopologyMonitor::DelayMainThread;
+    using ClusterTopologyMonitor::WaitForTopologyUpdate;
+};
+
 }  // namespace
 
 class ClusterTopologyMonitorTest : public ::testing::Test {
@@ -161,4 +177,19 @@ TEST_F(ClusterTopologyMonitorTest, ForceRefresh_AfterWindowExpired_RefreshesTopo
     EXPECT_EQ(1, monitor.refresh_count);
     ASSERT_EQ(1u, hosts.size());
     EXPECT_EQ(REFRESHED_WRITER.GetHost(), hosts[0].GetHost());
+}
+
+// While a topology request stays pending, repeated delays must still throttle the main loop
+// instead of returning at once.
+TEST_F(ClusterTopologyMonitorTest, DelayMainThread_PendingRequest_StillThrottles) {
+    DelayTestClusterTopologyMonitor monitor(plugin_service_);
+    monitor.WaitForTopologyUpdate(std::chrono::milliseconds(0));  // Leaves a request pending
+
+    for (int i = 0; i < 3; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        monitor.DelayMainThread(false);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        EXPECT_GE(elapsed, std::chrono::milliseconds(40)) << "iteration " << i;
+        EXPECT_LT(elapsed, std::chrono::seconds(1)) << "iteration " << i;
+    }
 }
