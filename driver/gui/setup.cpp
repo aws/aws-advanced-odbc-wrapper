@@ -61,7 +61,8 @@ enum AuthModeSelection {
     SECRETS_MANAGER,
     ADFS,
     OKTA,
-    AWS_SSO_MODE
+    AWS_SSO_MODE,
+    DSQL_MODE
 };
 
 enum RwSplitModeSelection {
@@ -260,7 +261,8 @@ const std::vector<std::pair<std::string, std::string>> AWS_AUTH_MODES = {
     {"Secrets Manager", VALUE_AUTH_SECRETS},
     {"ADFS", VALUE_AUTH_ADFS},
     {"OKTA", VALUE_AUTH_OKTA},
-    {"AWS SSO", VALUE_AUTH_SSO}
+    {"AWS SSO", VALUE_AUTH_SSO},
+    {"Aurora DSQL", VALUE_AUTH_DSQL}
 };
 
 const std::vector<std::pair<std::string, std::string>> FAILOVER_MODES = {
@@ -290,6 +292,7 @@ const std::vector<std::pair<std::string, std::string>> DB_DIALECTS = {
     {"Aurora MySQL", VALUE_DB_DIALECT_AURORA_MYSQL},
     {"Multi-AZ PostgreSQL", VALUE_DB_DIALECT_MULTI_AZ_PG},
     {"Multi-AZ MySQL", VALUE_DB_DIALECT_MULTI_AZ_MYSQL},
+    {"Aurora DSQL", VALUE_DB_DIALECT_AURORA_DSQL},
 };
 
 const std::vector<std::pair<std::string, std::string>> MFA_TYPES = {
@@ -1226,6 +1229,9 @@ namespace {
                 return SSO_KEYS.contains(key)
                     || key == KEY_REGION || key == KEY_TOKEN_EXPIRATION
                     || key == KEY_IAM_HOST || key == KEY_IAM_PORT;
+            case DSQL_MODE:
+                // The token is signed for IAM_HOST (default SERVER) but not the port.
+                return key == KEY_REGION || key == KEY_TOKEN_EXPIRATION || key == KEY_IAM_HOST;
             default:
                 return true;
         }

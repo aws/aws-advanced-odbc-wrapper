@@ -27,7 +27,7 @@
 #include "../plugin/secrets_manager/secrets_manager_plugin.h"
 
 std::shared_ptr<BasePlugin> PluginChainBuilder::MonitoringBuild(DBC* dbc, std::shared_ptr<PluginService> plugin_service) {
-    dbc->plugin_service = plugin_service;
+    dbc->plugin_service = std::move(plugin_service);
     std::shared_ptr<BasePlugin> plugin_head = std::make_shared<DefaultPlugin>(dbc);
     std::shared_ptr<BasePlugin> next_plugin;
 
