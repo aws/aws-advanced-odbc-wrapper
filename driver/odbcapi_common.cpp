@@ -1098,28 +1098,7 @@ SQLRETURN SQL_API SQLGetEnvAttr(
 {
     return OdbcApiGuard::GuardedCall<ENV>("SQLGetEnvAttr", static_cast<SQLHANDLE>(EnvironmentHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLGetEnvAttr";
-        if (!HasEnvAccess<ENV>(EnvironmentHandle)) {
-            return SQL_INVALID_HANDLE;
-        }
-        ENV* env = static_cast<ENV*>(EnvironmentHandle);
-
-        const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
-
-        if (env->attr_map.contains(Attribute)) {
-            const std::pair<SQLPOINTER, SQLINTEGER> value_pair = env->attr_map.at(Attribute);
-            if (value_pair.second == sizeof(SQLSMALLINT)) {
-                *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLUSMALLINT>(reinterpret_cast<uintptr_t>(value_pair.first));
-            } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
-                *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
-            } else {
-                snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength), "%s", static_cast<char*>(value_pair.first));
-                if (value_pair.second >= BufferLength) {
-                    return SQL_SUCCESS_WITH_INFO;
-                }
-            }
-            return SQL_SUCCESS;
-        }
-        return SQL_ERROR;
+        return RDS_SQLGetEnvAttr(EnvironmentHandle, Attribute, ValuePtr, BufferLength, StringLengthPtr);
     });
 }
 
