@@ -15,6 +15,7 @@
 #include "adfs_auth_plugin.h"
 
 #include <unordered_set>
+#include <vector>
 
 #include "html_util.h"
 
@@ -80,13 +81,13 @@ AdfsSamlUtil::AdfsSamlUtil(
     const std::shared_ptr<Aws::STS::STSClient> &sts_client)
     : SamlUtil(connection_attributes, http_client, sts_client)
 {
-    std::string relaying_party_id = MapUtils::GetStringValue(connection_attributes, KEY_RELAY_PARTY_ID, "");
-    if (relaying_party_id.empty()) {
+    relaying_party_id_ = MapUtils::GetStringValue(connection_attributes, KEY_RELAY_PARTY_ID, "");
+    if (relaying_party_id_.empty()) {
         LOG(INFO) << "Relaying party ID not supplied, using default: " << DEFAULT_RELAY_ID;
-        relaying_party_id = DEFAULT_RELAY_ID;
+        relaying_party_id_ = DEFAULT_RELAY_ID;
     }
 
-    sign_in_url_ = "https://" + idp_endpoint_ + ":" + idp_port_ + "/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp=" + relaying_party_id;
+    sign_in_url_ = "https://" + idp_endpoint_ + ":" + idp_port_ + "/adfs/ls/IdpInitiatedSignOn.aspx?loginToRp=" + relaying_party_id_;
 }
 
 std::string AdfsSamlUtil::GetSamlAssertion()
@@ -131,6 +132,22 @@ std::string AdfsSamlUtil::GetSamlAssertion()
     }
     LOG(ERROR) << "Failed SAML Assertion";
     return retval;
+}
+
+std::string AdfsSamlUtil::GetCacheKeyScope() {
+    return "federatedAuth";
+}
+
+std::vector<std::string> AdfsSamlUtil::GetCredentialsIdentity() {
+    return std::vector<std::string> {
+        idp_endpoint_,
+        idp_port_,
+        relaying_party_id_,
+        idp_username_,
+        HashCacheKeySecret(idp_password_),
+        idp_role_arn_,
+        idp_saml_arn_,
+    };
 }
 
 std::map<std::string, std::string> AdfsSamlUtil::GetParameterFromBody(std::string &body)

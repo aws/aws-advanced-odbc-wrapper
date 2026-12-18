@@ -21,7 +21,10 @@
 #include <aws/sts/STSClient.h>
 
 #include <chrono>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <vector>
 
 #include "../../util/rds_strings.h"
 
@@ -34,6 +37,8 @@ public:
 
     virtual Aws::Auth::AWSCredentials GetAwsCredentials(const std::string &assertion);
     virtual std::string GetSamlAssertion() = 0;
+    virtual std::string GetCacheKeyScope() = 0;
+    virtual std::vector<std::string> GetCredentialsIdentity() = 0;
     Aws::Auth::AWSCredentials GetCredentials();
 
     void InvalidateCachedCredentials();
@@ -51,26 +56,38 @@ protected:
     std::string idp_port_;
     std::string idp_username_;
     std::string idp_password_;
+    std::string idp_role_arn_;
+    std::string idp_saml_arn_;
     bool browser_mode_ = false;
 
     std::shared_ptr<Aws::Http::HttpClient> http_client_;
     std::shared_ptr<Aws::STS::STSClient> sts_client_;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
+    // Used to hash cache key secret to it is not in plain text.
+    static std::string HashCacheKeySecret(const std::string& value);
+
 private:
     void ParseIdpConfig(const std::map<std::string, std::string> &connection_attributes);
+    // Create cache key based on scope and credentials identity.
+    std::string BuildCacheKey();
 
-    // Only consumed by GetAwsCredentials/the credential cache in this class.
-    std::string idp_role_arn_;
-    std::string idp_saml_arn_;
-
-    // Process-wide cache of assumed-role credentials, keyed by role ARN. Guards the
+    // Process-wide cache of assumed-role credentials, keyed with scope and identity. Guards the
     // interactive browser SAML exchange from re-running on repeated plugin construction.
     struct CachedCreds {
         Aws::Auth::AWSCredentials creds;
         std::chrono::system_clock::time_point fetched_at;
     };
-    static inline std::map<std::string, CachedCreds> cred_cache_;
+
+    // The map lock is held briefly to find or create the entry, and the per-key lock is held
+    // across the sign-in so a second caller for the same key waits and reuses the result.
+    struct CacheEntry {
+        std::mutex mutex;
+        std::optional<CachedCreds> cached;
+    };
+
+    static std::shared_ptr<CacheEntry> GetOrCreateEntry(const std::string& key);
+    static inline std::map<std::string, std::shared_ptr<CacheEntry>> cred_cache_;
     static inline std::mutex cred_cache_mutex_;
     // Assumed-role sessions last ~1h; refetch well before that to avoid a stale token.
     static constexpr std::chrono::minutes CRED_CACHE_TTL{45};
