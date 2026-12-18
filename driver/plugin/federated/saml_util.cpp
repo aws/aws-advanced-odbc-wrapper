@@ -45,7 +45,7 @@ const Aws::Utils::ByteBuffer& CacheKeyHmacSecret() {
 
 std::string EscapeCacheKeyComponent(const std::string& component) {
     std::string str;
-    for (char c : component) {
+    for (const char c : component) {
         if (c == '\\' || c == ':') {
             str += '\\';
         }
