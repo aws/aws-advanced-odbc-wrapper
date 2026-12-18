@@ -39,6 +39,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/base_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/blue_green_status_provider_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/browser_auth_flow_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cancel_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cluster_topology_monitor_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_stack_test.cpp
@@ -48,6 +49,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_monitor_delay_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/default_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/descriptor_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_guard_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
@@ -74,6 +76,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/transaction_tracking_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/topology_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/wchar_binding_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/error_handling_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/html_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/limitless_plugin_test.cpp
