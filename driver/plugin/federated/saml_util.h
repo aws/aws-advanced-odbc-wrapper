@@ -21,7 +21,9 @@
 #include <aws/sts/STSClient.h>
 
 #include <chrono>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "../../util/rds_strings.h"
@@ -76,7 +78,16 @@ private:
         Aws::Auth::AWSCredentials creds;
         std::chrono::system_clock::time_point fetched_at;
     };
-    static inline std::map<std::string, CachedCreds> cred_cache_;
+
+    // The map lock is held briefly to find or create the entry, and the per-key lock is held
+    // across the sign-in so a second caller for the same key waits and reuses the result.
+    struct CacheEntry {
+        std::mutex mutex;
+        std::optional<CachedCreds> cached;
+    };
+
+    static std::shared_ptr<CacheEntry> GetOrCreateEntry(const std::string& key);
+    static inline std::map<std::string, std::shared_ptr<CacheEntry>> cred_cache_;
     static inline std::mutex cred_cache_mutex_;
     // Assumed-role sessions last ~1h; refetch well before that to avoid a stale token.
     static constexpr std::chrono::minutes CRED_CACHE_TTL{45};

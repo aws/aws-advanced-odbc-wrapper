@@ -139,35 +139,49 @@ Aws::Auth::AWSCredentials SamlUtil::GetAwsCredentials(const std::string &asserti
     return credentials;
 }
 
+std::shared_ptr<SamlUtil::CacheEntry> SamlUtil::GetOrCreateEntry(const std::string& key) {
+    const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
+    auto& entry = cred_cache_[key];
+    if (entry == nullptr) {
+        entry = std::make_shared<CacheEntry>();
+    }
+    return entry;
+}
+
 Aws::Auth::AWSCredentials SamlUtil::GetCredentials() {
-    const std::string key = BuildCacheKey();
-    {
-        // Lock while reading map and release lock for assertion exchange after block.
-        const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
-        const auto it = cred_cache_.find(key);
-        if (it != cred_cache_.end() && (std::chrono::system_clock::now() - it->second.fetched_at) < CRED_CACHE_TTL &&
-            !it->second.creds.IsExpiredOrEmpty()) {
-            LOG(INFO) << "Reusing cached SAML credentials for role " << idp_role_arn_;
-            return it->second.creds;
-        }
+    const std::shared_ptr<CacheEntry> entry = GetOrCreateEntry(BuildCacheKey());
+    // Callers for same identity wait so only one sign on occurs. Different identities run in parallel.
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+
+    // Cache hit
+    if (entry->cached && (std::chrono::system_clock::now() - entry->cached->fetched_at) < CRED_CACHE_TTL &&
+        !entry->cached->creds.IsExpiredOrEmpty()) {
+        LOG(INFO) << "Reusing cached SAML credentials for role " << idp_role_arn_;
+        return entry->cached->creds;
     }
 
-    // Cache miss: run the exchange without holding the lock, then cache the result.
+    // Cache miss
     const std::string assertion = GetSamlAssertion();
     Aws::Auth::AWSCredentials creds = GetAwsCredentials(assertion);
     if (!creds.IsEmpty()) {
-        // Lock while writing to map.
-        const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
-        cred_cache_[key] = { .creds = creds, .fetched_at = std::chrono::system_clock::now() };
+        entry->cached = { .creds = creds, .fetched_at = std::chrono::system_clock::now() };
     }
     return creds;
 }
 
 void SamlUtil::InvalidateCachedCredentials()
 {
-    const std::string key = BuildCacheKey();
-    const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
-    cred_cache_.erase(key);
+    std::shared_ptr<CacheEntry> entry;
+    {
+        const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
+        const auto it = cred_cache_.find(BuildCacheKey());
+        if (it == cred_cache_.end()) {
+            return;
+        }
+        entry = it->second;
+    }
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    entry->cached.reset();
 }
 
 void SamlUtil::ClearCredentialsCache()

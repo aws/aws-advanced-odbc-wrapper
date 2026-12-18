@@ -263,3 +263,39 @@ TEST_F(OktaSamlUtilTest, GetCredentials_SlowSignIn_DoesNotBlockOtherIdentity) {
     EXPECT_EQ("ak_b", future_b.get());
     EXPECT_EQ("ak_a", future_a.get());
 }
+
+// Two connections with the same identity that both miss the cache sign in only once.
+TEST_F(OktaSamlUtilTest, GetCredentials_SlowSignIn_SameIdentityWaitsAndReuses) {
+    MockOktaSamlUtil a(conn_attr_, mock_http_client_, mock_sts_client_);
+    MockOktaSamlUtil b(conn_attr_, mock_http_client_, mock_sts_client_);
+
+    std::promise<void> a_entered;
+    std::promise<void> release_a;
+    auto release_a_future = release_a.get_future().share();
+
+    // a signs in and gets stuck in GetSamlAssertion.
+    EXPECT_CALL(a, GetSamlAssertion()).WillOnce(testing::Invoke([&]() {
+        a_entered.set_value();
+        release_a_future.wait();
+        return std::string("saml_a");
+    }));
+
+    EXPECT_CALL(a, GetAwsCredentials("saml_a")).WillOnce(testing::Return(Creds("ak_a")));
+    // b should not have to sign in again.
+    EXPECT_CALL(b, GetSamlAssertion()).Times(0);
+    EXPECT_CALL(b, GetAwsCredentials(testing::_)).Times(0);
+
+    auto future_a = std::async(std::launch::async, [&]() { return a.GetCredentials().GetAWSAccessKeyId(); });
+    // a is now inside its sign-in.
+    a_entered.get_future().wait();
+
+    auto future_b = std::async(std::launch::async, [&]() { return b.GetCredentials().GetAWSAccessKeyId(); });
+    // b should be waiting on a's sign-in, not running its own.
+    auto b_status = future_b.wait_for(std::chrono::milliseconds(200));
+
+    // Always release a to prevent deadlocked test.
+    release_a.set_value();
+    EXPECT_EQ(std::future_status::timeout, b_status) << "b did not wait for a's in-progress sign-in";
+    EXPECT_EQ("ak_a", future_a.get());
+    EXPECT_EQ("ak_a", future_b.get());
+}
