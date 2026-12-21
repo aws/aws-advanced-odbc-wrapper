@@ -67,6 +67,9 @@ protected:
     // Used to hash cache key secret to it is not in plain text.
     static std::string HashCacheKeySecret(const std::string& value);
 
+    // Used for testing pruning stale entries.
+    static size_t CredentialsCacheSize();
+
 private:
     void ParseIdpConfig(const std::map<std::string, std::string> &connection_attributes);
     // Create cache key based on scope and credentials identity.
@@ -86,6 +89,7 @@ private:
         std::optional<CachedCreds> cached;
     };
 
+    static bool IsStale(const std::shared_ptr<CacheEntry>& entry);
     static std::shared_ptr<CacheEntry> GetOrCreateEntry(const std::string& key);
     static inline std::map<std::string, std::shared_ptr<CacheEntry>> cred_cache_;
     static inline std::mutex cred_cache_mutex_;

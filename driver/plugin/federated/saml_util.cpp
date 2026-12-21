@@ -14,6 +14,11 @@
 
 #include "saml_util.h"
 
+#include <chrono>
+#include <map>
+#include <memory>
+#include <mutex>
+
 #include <aws/core/utils/Array.h>
 #include <aws/core/utils/HashingUtils.h>
 #include <aws/core/utils/crypto/Factories.h>
@@ -141,11 +146,34 @@ Aws::Auth::AWSCredentials SamlUtil::GetAwsCredentials(const std::string &asserti
 
 std::shared_ptr<SamlUtil::CacheEntry> SamlUtil::GetOrCreateEntry(const std::string& key) {
     const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
+
+    // Remove stale entries in cache.
+    std::erase_if(cred_cache_, [](const auto& item) { return IsStale(item.second); });
+
     auto& entry = cred_cache_[key];
     if (entry == nullptr) {
         entry = std::make_shared<CacheEntry>();
     }
     return entry;
+}
+
+// Caller must hold cred_cache_mutex_.
+bool SamlUtil::IsStale(const std::shared_ptr<CacheEntry>& entry) {
+    if (entry.use_count() != 1) {
+        return false;
+    }
+    // Attempts to grab lock, if it can't, skips this entry.
+    const std::unique_lock<std::mutex> entry_lock(entry->mutex, std::try_to_lock);
+    if (!entry_lock.owns_lock()) {
+        return false;
+    }
+    return !entry->cached || entry->cached->creds.IsExpiredOrEmpty() ||
+           std::chrono::system_clock::now() - entry->cached->fetched_at >= CRED_CACHE_TTL;
+}
+
+size_t SamlUtil::CredentialsCacheSize() {
+    const std::lock_guard<std::mutex> lock(cred_cache_mutex_);
+    return cred_cache_.size();
 }
 
 Aws::Auth::AWSCredentials SamlUtil::GetCredentials() {
