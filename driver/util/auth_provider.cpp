@@ -14,6 +14,8 @@
 
 #include "auth_provider.h"
 
+#include "cache_key_util.h"
+
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
@@ -109,7 +111,7 @@ std::pair<std::string, bool> AuthProvider::GetToken(
     bool use_cache,
     std::chrono::milliseconds time_to_expire_ms)
 {
-    const std::string cache_key = BuildCacheKey(server, region, port, username);
+    const std::string cache_key = BuildCacheKey(server, region, port, username, credentials_identity_);
     const std::chrono::time_point<std::chrono::steady_clock> curr_time = std::chrono::steady_clock::now();
     TokenInfo token_info{.token = "", .expiration_point = curr_time + time_to_expire_ms};
 
@@ -184,11 +186,10 @@ std::string AuthProvider::BuildCacheKey(
     const std::string &server,
     const std::string &region,
     const std::string &port,
-    const std::string &username)
+    const std::string &username,
+    const std::string &credentials_identity)
 {
-    std::stringstream key_builder;
-    key_builder << server << "-" << region << "-" << port << "-" << username;
-    return key_builder.str();
+    return CacheKeyUtil::Build(server, {region, port, username, credentials_identity});
 }
 
 void AuthProvider::ClearCache() {
@@ -197,6 +198,7 @@ void AuthProvider::ClearCache() {
 }
 
 void AuthProvider::SetUpRdsClient(const Aws::Auth::AWSCredentials& credentials, const std::string &region) {
+    credentials_identity_ = CacheKeyUtil::CredentialsIdentity(credentials);
     Aws::RDS::RDSClientConfiguration client_config;
     if (!region.empty()) {
         client_config.region = region;

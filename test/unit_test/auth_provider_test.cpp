@@ -20,6 +20,7 @@
 #include "auth_mock_objects.h"
 
 #include "../../driver/util/auth_provider.h"
+#include "../../driver/util/cache_key_util.h"
 #include "../../driver/util/aws_sdk_helper.h"
 
 // AWS_PROFILE_TEST_RESOURCES_DIR is defined by CMake and points at the
@@ -96,10 +97,67 @@ TEST_F(AuthProviderTest, GetRegionForProfile_NonexistentProfile_ReturnsEmpty) {
 
 TEST_F(AuthProviderTest, BuildCacheKey_Test) {
     std::string server = "host.com", region = "us-west-1", port = "1234", username = "my-user",
-        expected = "host.com-us-west-1-1234-my-user";
-    std::string built_cache_key = AuthProvider::BuildCacheKey(server, region, port, username);
+        identity = "identity", expected = "host.com:us-west-1:1234:my-user:identity";
+    std::string built_cache_key = AuthProvider::BuildCacheKey(server, region, port, username, identity);
     EXPECT_EQ(expected, built_cache_key);
 }
+
+// The reported bypass: same server, region, port and database user, different signing identity.
+TEST_F(AuthProviderTest, BuildCacheKey_TwoIdentitiesDoNotShareAKey) {
+    EXPECT_NE(AuthProvider::BuildCacheKey("host.com", "us-west-1", "1234", "my-user", "allow"),
+              AuthProvider::BuildCacheKey("host.com", "us-west-1", "1234", "my-user", "deny"));
+}
+
+TEST_F(AuthProviderTest, CredentialsIdentity_SeparatesCredentials) {
+    const Aws::Auth::AWSCredentials allow("AKIAALLOW", "allow-secret");
+    const Aws::Auth::AWSCredentials deny("AKIADENY", "deny-secret");
+    // The access key id is not secret, so the secret has to be part of the identity.
+    const Aws::Auth::AWSCredentials wrong_secret("AKIAALLOW", "wrong-secret");
+    const Aws::Auth::AWSCredentials with_token("AKIAALLOW", "allow-secret", "session-token");
+
+    const std::string allow_identity = CacheKeyUtil::CredentialsIdentity(allow);
+    EXPECT_EQ(allow_identity, CacheKeyUtil::CredentialsIdentity(allow));
+    EXPECT_NE(allow_identity, CacheKeyUtil::CredentialsIdentity(deny));
+    EXPECT_NE(allow_identity, CacheKeyUtil::CredentialsIdentity(wrong_secret));
+    EXPECT_NE(allow_identity, CacheKeyUtil::CredentialsIdentity(with_token));
+}
+
+TEST_F(AuthProviderTest, CredentialsIdentity_HoldsNoCredentialMaterial) {
+    const std::string identity =
+        CacheKeyUtil::CredentialsIdentity(Aws::Auth::AWSCredentials("AKIAALLOW", "allow-secret", "session-token"));
+    EXPECT_EQ(std::string::npos, identity.find("AKIAALLOW"));
+    EXPECT_EQ(std::string::npos, identity.find("allow-secret"));
+    EXPECT_EQ(std::string::npos, identity.find("session-token"));
+}
+
+// Without escaping, a user named "a:b" and a user "a" with identity "b" would collide.
+TEST_F(AuthProviderTest, BuildCacheKey_EscapesComponents) {
+    EXPECT_NE(AuthProvider::BuildCacheKey("host.com", "us-west-1", "1234", "a:b", "id"),
+              AuthProvider::BuildCacheKey("host.com", "us-west-1", "1234", "a", "b:id"));
+}
+
+// A token signed by one identity is not served to another, which is the defect itself.
+// A token signed by one identity is not served to another. UpdateAwsCredential builds the RDS
+// client from the credentials it is given, so the token the SDK presigns carries the access key
+// that signed it: a cached token reaching the second identity would carry the first one's key.
+TEST_F(AuthProviderTest, GetToken_IsNotSharedAcrossIdentities) {
+    AuthProvider::ClearCache();
+    AuthProvider auth_provider(mock_rds_client_);
+
+    auth_provider.UpdateAwsCredential(Aws::Auth::AWSCredentials("AKIAFIRST", "first-secret"), "us-west-1");
+    const std::pair<std::string, bool> first =
+        auth_provider.GetToken("host.com", "us-west-1", "5432", "iamdemo", true);
+    EXPECT_FALSE(first.second);
+    EXPECT_NE(std::string::npos, first.first.find("AKIAFIRST"));
+
+    auth_provider.UpdateAwsCredential(Aws::Auth::AWSCredentials("AKIASECOND", "second-secret"), "us-west-1");
+    const std::pair<std::string, bool> second =
+        auth_provider.GetToken("host.com", "us-west-1", "5432", "iamdemo", true);
+    EXPECT_FALSE(second.second);
+    EXPECT_NE(std::string::npos, second.first.find("AKIASECOND"));
+    EXPECT_EQ(std::string::npos, second.first.find("AKIAFIRST"));
+}
+
 
 TEST_F(AuthProviderTest, GetToken_CacheMiss) {
     std::string server = "host.com", region = "us-west-1", port = "1234", username = "my-user";

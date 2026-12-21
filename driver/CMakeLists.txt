@@ -223,6 +223,7 @@ set(SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/util/attribute_validator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/auth_provider.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/aws_sdk_helper.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/util/cache_key_util.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/cluster_helper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/connection_string_helper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/core_service.cpp
