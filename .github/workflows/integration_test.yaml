@@ -433,7 +433,7 @@ jobs:
           $version = (Invoke-RestMethod "$env:MARIADB_ODBC_API/$series/latest/").releases.PSObject.Properties.Name | Select-Object -First 1
           $listing = "$env:MARIADB_ODBC_FILES/$version/?flat=1"
           $url = (Invoke-WebRequest $listing).Links.href |
-            Where-Object { $_ -match '/mariadb-connector-odbc-[0-9.]+-win64\.msi$' } | Select-Object -First 1
+            Where-Object { $_ -match '/mariadb-connector-odbc-[0-9.]+-winamd64\.msi$' } | Select-Object -First 1
           if (-not $url) { Write-Error "No Windows MSI listed for MariaDB Connector/ODBC $version at $listing"; exit 1 }
           $msi = Join-Path $env:RUNNER_TEMP ($url -split '/')[-1]
           curl.exe --fail --location --retry 3 --retry-delay 5 "$url" --output $msi
