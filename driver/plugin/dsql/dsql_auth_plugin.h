@@ -88,7 +88,7 @@ public:
     // When RDS_AUTH_TYPE is DSQL: moves SERVERNAME to SERVER, replacing any SERVER, and replaces an Aurora DSQL cluster
     // ID in SERVER or IAM_HOST with the cluster endpoint, <id>.dsql.<region>.on.aws. Returns false, with the connect
     // error in out_error and its SQLSTATE in out_state, when no region resolves, or when the region isn't a DNS host
-    // label. Public for tests.
+    // label.
     static bool ExpandClusterId(std::map<std::string, std::string>& conn_attr, std::string& out_error,
                                 SQL_STATE_CODE& out_state);
 
