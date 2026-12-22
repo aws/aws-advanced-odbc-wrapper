@@ -87,12 +87,12 @@ OktaSamlUtil::OktaSamlUtil(
 {
     // Browser mode selects the Okta app via LOGIN_URL, so APP_ID is not required there.
     // The headless flow builds its sign-in / session-token URLs from APP_ID and still needs it.
-    const std::string app_id = MapUtils::GetStringValue(connection_attributes, KEY_APP_ID, "");
+    app_id_ = MapUtils::GetStringValue(connection_attributes, KEY_APP_ID, "");
     if (!browser_mode_) {
-        if (app_id.empty()) {
+        if (app_id_.empty()) {
             throw std::runtime_error(std::string("Missing required parameter for Okta Authentication: ") + KEY_APP_ID);
         }
-        sign_in_url_ = "https://" + idp_endpoint_ + ":" + idp_port_ + "/app/amazon_aws/" + app_id + "/sso/saml" + "?onetimetoken=";
+        sign_in_url_ = "https://" + idp_endpoint_ + ":" + idp_port_ + "/app/amazon_aws/" + app_id_ + "/sso/saml" + "?onetimetoken=";
         session_token_url_ = "https://" + idp_endpoint_ + ":" + idp_port_ + "/api/v1/authn";
     } else {
         sso_url_ = MapUtils::GetStringValue(connection_attributes, KEY_LOGIN_URL, "");
@@ -157,6 +157,22 @@ std::string OktaSamlUtil::GetSamlAssertion()
     }
     LOG(ERROR) << "No SAML response found in response";
     return "";
+}
+
+std::string OktaSamlUtil::GetCacheKeyScope() {
+    return "okta";
+}
+
+std::vector<std::string> OktaSamlUtil::GetCredentialsIdentity() {
+    return std::vector<std::string> {
+        idp_endpoint_,
+        app_id_,
+        idp_username_,
+        HashCacheKeySecret(idp_password_),
+        idp_role_arn_,
+        idp_saml_arn_,
+        sso_url_,
+    };
 }
 
 std::string OktaSamlUtil::GetSamlAssertionViaBrowser()

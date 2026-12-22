@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The ADFS and Okta Authentication Plugins now cache SAML credentials per IdP configuration instead of per role ARN. Connections opened at the same time with the same IdP configuration and no cached credentials now sign in once and share the result, and connections with a different IdP configuration no longer wait for that sign-in to finish
 - Failover and host selection through a custom endpoint now stay limited to the custom endpoint's members after 15 minutes without a host selection. The member list expired and was not published again until the custom endpoint changed, so a later failover could connect to any instance of the cluster
 - Custom endpoint member lists are now tracked per custom endpoint instead of per cluster ID. Connections with the same `CLUSTER_ID` through different custom endpoints, or through a custom endpoint and another endpoint of the cluster, no longer restrict failover to each other's instances, and member list changes keep reaching open connections after the connection that started monitoring the endpoint closes
 - Passwords containing `%` or `+` that are passed to `SQLConnect` or retrieved from Secrets Manager are no longer corrupted by psqlODBC's URL-decoding, and IAM, ADFS, Okta and AWS IAM Identity Center authentication tokens no longer need `EXTRA_URL_ENCODE` with psqlODBC
