@@ -61,6 +61,7 @@ public:
 
 protected:
     bool FailoverWriter(DBC* dbc);
+    bool FailoverReader(DBC* hdbc);
 
 private:
     static inline const std::chrono::milliseconds
@@ -70,7 +71,6 @@ private:
 
     bool CheckShouldFailover(const char* sql_state);
     static void RemoveHostCandidate(const std::string& host, std::vector<HostInfo>& candidates);
-    bool FailoverReader(DBC* hdbc);
     bool TryConnectToWriter(DBC* dbc, const std::shared_ptr<PluginService>& service);
     static bool ConnectToHost(DBC* hdbc, const std::string& host_string, const std::shared_ptr<OdbcHelper> &odbc_helper);
 

@@ -315,6 +315,7 @@ SQLRETURN RDS_SQLSetEnvAttr(
     SQLRETURN ret = SQL_SUCCESS;
 
     const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+    ClearError(env);
 
     // Track new value
     env->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
@@ -376,28 +377,49 @@ SQLRETURN RDS_SQLEndTran(
                 const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
                 ClearError(env);
 
+                // Each connection's transaction ends, even after one fails; the first error is the result. A
+                // connection that is not connected has no transaction to end; a connected one that lost its
+                // base driver handle, as after a failed failover, is an error.
                 for (DBC* dbc : env->dbc_list) {
-                    // TODO - May need enhanced error handling due to multiple DBCs
-                    //   Should error out on the first?
                     const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+                    if (CONN_NOT_CONNECTED == dbc->conn_status) {
+                        continue;
+                    }
+                    if (!HasWrappedHandle(dbc)) {
+                        ClearError(dbc);
+                        dbc->err = std::make_unique<ErrInfo>("SQLEndTran - Connection not open", ERR_CONNECTION_NOT_OPEN);
+                        if (SQL_SUCCEEDED(ret)) {
+                            ret = SQL_ERROR;
+                        }
+                        continue;
+                    }
                     ClearError(dbc);
 
-                    if (!HasWrappedHandle(dbc)) {
-                        return SQL_INVALID_HANDLE;
-                    }
                     res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
                         SQL_HANDLE_DBC, dbc->wrapped_dbc, CompletionType
                     );
-                    ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
-                    if (SQL_SUCCEEDED(ret) && dbc) {
+                    const SQLRETURN dbc_ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
+                    if (SQL_SUCCEEDED(dbc_ret) && dbc) {
                         dbc->transaction_status = TRANSACTION_CLOSED;
                     }
+                    if (!SQL_SUCCEEDED(dbc_ret) && SQL_SUCCEEDED(ret)) {
+                        ret = dbc_ret;
+                    }
+                }
+                // Before the base environment's call, so when only that call fails the base driver's own record still shows
+                if (!SQL_SUCCEEDED(ret)) {
+                    env->err = std::make_unique<ErrInfo>("SQLEndTran failed on one or more connections", ERR_TRANSACTION_STATE);
                 }
 
-                res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
-                    HandleType, env->wrapped_env, CompletionType
-                );
-                ret = RDS_ProcessLibRes(HandleType, env, res);
+                if (env->driver_lib_loader && env->wrapped_env) {
+                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLEndTran>(env->driver_lib_loader, RdsFuncNames::EndTran,
+                        HandleType, env->wrapped_env, CompletionType
+                    );
+                    const SQLRETURN env_ret = RDS_ProcessLibRes(HandleType, env, res);
+                    if (SQL_SUCCEEDED(ret)) {
+                        ret = env_ret;
+                    }
+                }
             }
             break;
         default:
@@ -695,8 +717,12 @@ SQLRETURN RDS_SQLSetConnectAttr(
     dbc->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
 
     if (SQL_ATTR_AUTOCOMMIT == Attribute) {
+        const bool was_auto_commit = dbc->auto_commit;
         dbc->auto_commit = reinterpret_cast<SQLPOINTER>(SQL_AUTOCOMMIT_ON) == ValuePtr;
-        dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
+        // Autocommit set on while already on changes nothing in psqlODBC, so a transaction opened with BEGIN stays open.
+        if (!was_auto_commit || !dbc->auto_commit) {
+            dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
+        }
     }
 
     return ret;
@@ -905,6 +931,34 @@ SQLRETURN RDS_SQLColumns(
     return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
 }
 
+namespace {
+    SQLRETURN WarnDeprecatedConnAttributes(DBC* dbc, const SQLRETURN ret)
+    {
+        if (!SQL_SUCCEEDED(ret)) {
+            return ret;
+        }
+
+        const std::vector<std::string> deprecated_keys = ConnectionStringHelper::GetDeprecatedKeysInUse(dbc->conn_attr);
+        if (deprecated_keys.empty()) {
+            return ret;
+        }
+
+        std::string deprecation_msg("Deprecated connection string attributes are ignored and should be removed"
+                                    " from the connection string or DSN:");
+        for (const std::string& key : deprecated_keys) {
+            deprecation_msg += " '" + key + "'";
+        }
+        deprecation_msg += ". See the AWS Advanced ODBC Wrapper changelog for the behavior that replaces them.";
+
+        LOG(WARNING) << deprecation_msg;
+        if (!dbc->err) {
+            dbc->err = std::make_unique<ErrInfo>(deprecation_msg.c_str(), WARN_INVALID_CONNECTION_STRING_ATTRIBUTE);
+        }
+
+        return SQL_SUCCESS_WITH_INFO;
+    }
+}  // namespace
+
 SQLRETURN RDS_SQLConnect(
     SQLHDBC        ConnectionHandle,
     SQLTCHAR *     ServerName,
@@ -982,7 +1036,7 @@ SQLRETURN RDS_SQLConnect(
         current_utf8 = AnsiAppText(Authentication, NameLength3);
 #endif
         if (!current_utf8.empty()) {
-            dbc->conn_attr.insert_or_assign(KEY_DB_PASSWORD, current_utf8);
+            ConnectionStringHelper::SetGeneratedPassword(dbc->conn_attr, current_utf8);
             conn_str_utf8 += "PWD=" + current_utf8 + ";";
         }
     }
@@ -994,7 +1048,7 @@ SQLRETURN RDS_SQLConnect(
         ret = dbc->plugin_head->Connect(ConnectionHandle, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
     }
 
-    return ret;
+    return WarnDeprecatedConnAttributes(dbc, ret);
 }
 
 // TODO Maybe - Impl SQLDataSources
@@ -1137,19 +1191,32 @@ SQLRETURN RDS_SQLDriverConnect(
     }
 
     // Parse connection string, load input DSN followed by Base DSN
-    ConnectionStringHelper::ParseConnectionString(conn_str_utf8, dbc->conn_attr);
-
+    // Whether the connection string that was finally parsed is well formed
+    const bool well_formed = [&] {
+        const bool parsed = ConnectionStringHelper::ParseConnectionString(conn_str_utf8, dbc->conn_attr);
 #if UNICODE && !defined(_WIN32)
-    if (!dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
-        dbc->conn_attr.clear();
-        const std::string conn_str_utf8_w = Convert4ByteSqlWChar(InConnectionString, StringLength1);
-        ConnectionStringHelper::ParseConnectionString(conn_str_utf8_w, dbc->conn_attr);
+        if (!dbc->conn_attr.contains(KEY_DRIVER) && !dbc->conn_attr.contains(KEY_DSN)) {
+            dbc->conn_attr.clear();
+            const std::string conn_str_utf8_w = Convert4ByteSqlWChar(InConnectionString, StringLength1);
+            const bool parsed_4_bytes = ConnectionStringHelper::ParseConnectionString(conn_str_utf8_w, dbc->conn_attr);
 
-        if (dbc->conn_attr.contains(KEY_DRIVER) || dbc->conn_attr.contains(KEY_DSN)) {
-            dbc->env->use_4_bytes_user_app.store(true);
+            if (dbc->conn_attr.contains(KEY_DRIVER) || dbc->conn_attr.contains(KEY_DSN)) {
+                dbc->env->use_4_bytes_user_app.store(true);
+            }
+            return parsed_4_bytes;
         }
-    }
 #endif
+        return parsed;
+    }();
+
+    // Reject the string rather than guess where a value ends, as psqlODBC does
+    if (!well_formed) {
+        const std::string invalid_message("Invalid connection string: a value enclosed in curly braces is not closed,"
+            " or is followed by characters other than ';'. Escape a literal '}' inside braces by doubling it.");
+        LOG(ERROR) << invalid_message;
+        dbc->err = std::make_unique<ErrInfo>(invalid_message.c_str(), ERR_CLIENT_UNABLE_TO_ESTABLISH_CONNECTION);
+        return SQL_ERROR;
+    }
 
     // Load DSN information into map
     if (dbc->conn_attr.contains(KEY_DSN)) {
@@ -1174,6 +1241,8 @@ SQLRETURN RDS_SQLDriverConnect(
     if (SQL_SUCCEEDED(ret)) {
         dbc->plugin_service->SetCurrentHostInfo(dbc->plugin_service->GetHostListProvider()->GetConnectionInfo(dbc));
     }
+
+    ret = WarnDeprecatedConnAttributes(dbc, ret);
 
     conn_out_str_utf8 = ConnectionStringHelper::RemoveInternalWrapperKeys(conn_out_str_utf8);
 

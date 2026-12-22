@@ -45,8 +45,10 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/connection_string_helper_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_service_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_monitor_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_monitor_delay_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/default_plugin_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/exception_guard_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/failover_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/highest_weight_host_selector_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/iam_auth_plugin_test.cpp
@@ -69,6 +71,8 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/sliding_cache_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sql_query_analyzer_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sso_browser_login_util_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/transaction_tracking_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/topology_util_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/utf_conversion_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/error_handling_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/html_util_test.cpp

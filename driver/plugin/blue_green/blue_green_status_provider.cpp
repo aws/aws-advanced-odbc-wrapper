@@ -24,6 +24,7 @@
 
 #include "../../util/map_utils.h"
 #include "../../util/rds_utils.h"
+#include "../../util/thread_guard.h"
 
 #include <algorithm>
 #include <format>
@@ -638,7 +639,7 @@ void BlueGreenStatusProvider::CreatePostRouting(std::vector<std::shared_ptr<Base
                 connect_routing.push_back(std::make_shared<SubstituteConnectRouting>(
                     blue_host, role, green_ip_host_info, iam_hosts,
                     is_blue_host_instance
-                        ? std::function<void(const std::string&)>([this, green_host](const std::string& iam_host) { try { this->RegisterIamHost(green_host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
+                        ? std::function<void(const std::string&)>([this, host = green_host](const std::string& iam_host) { try { this->RegisterIamHost(host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
                         : nullptr));
 
                 const BlueGreenInterimStatus interim_status = this->interim_statuses_[role.GetRole()];
@@ -646,7 +647,7 @@ void BlueGreenStatusProvider::CreatePostRouting(std::vector<std::shared_ptr<Base
                     connect_routing.push_back(std::make_shared<SubstituteConnectRouting>(
                         BlueGreenStatusProvider::GetHostPort(blue_host, interim_status.port_), role, green_ip_host_info, iam_hosts,
                         is_blue_host_instance ? std::function<void(const std::string&)>(
-                                                    [this, green_host](const std::string& iam_host) { try { this->RegisterIamHost(green_host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
+                                                    [this, host = green_host](const std::string& iam_host) { try { this->RegisterIamHost(host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
                                               : nullptr));
                 }
             }
@@ -679,14 +680,14 @@ void BlueGreenStatusProvider::CreatePostRouting(std::vector<std::shared_ptr<Base
             connect_routing.push_back(std::make_shared<SubstituteConnectRouting>(
                 green_host, role, green_ip_host_info, iam_hosts,
                 is_green_host_instance
-                    ? std::function<void(const std::string&)>([this, green_host](const std::string& iam_host) { try { this->RegisterIamHost(green_host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
+                    ? std::function<void(const std::string&)>([this, host = green_host](const std::string& iam_host) { try { this->RegisterIamHost(host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
                     : nullptr));
 
             if (this->HasInterimStatus(role)) {
                 connect_routing.push_back(std::make_shared<SubstituteConnectRouting>(
                     BlueGreenStatusProvider::GetHostPort(green_host, interim_status.port_), role, green_ip_host_info, iam_hosts,
                     is_green_host_instance
-                        ? std::function<void(const std::string&)>([this, green_host](const std::string& iam_host) { try { this->RegisterIamHost(green_host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
+                        ? std::function<void(const std::string&)>([this, host = green_host](const std::string& iam_host) { try { this->RegisterIamHost(host, iam_host); } catch (const std::exception& ex) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: " << ex.what(); } catch (...) { LOG(ERROR) << "[Connect Routing] Register IAM Host Error: unknown exception"; } })
                         : nullptr));
             }
         }
@@ -890,7 +891,9 @@ void BlueGreenStatusProvider::ResetContextWhenCompleted() {
                     reset_monitoring_thread_->join();
                     reset_monitoring_thread_ = nullptr;
                 }
-                reset_monitoring_thread_ = std::make_shared<std::thread>(&BlueGreenStatusProvider::ResetContext, this);
+                reset_monitoring_thread_ = std::make_shared<std::thread>([this] {
+                    RunGuarded("Blue/Green reset monitoring thread", [this] { this->ResetContext(); });
+                });
             }
         }
     }

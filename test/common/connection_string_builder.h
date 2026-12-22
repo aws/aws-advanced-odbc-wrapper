@@ -198,11 +198,6 @@ public:
         return *this;
     }
 
-    ConnectionStringBuilder& withExtraUrlEncode(const bool& with_encode) {
-        conn_str_ += "EXTRA_URL_ENCODE=" + std::to_string(with_encode ? 1 : 0) + ";";
-        return *this;
-    }
-
     ConnectionStringBuilder& withSslMode(const std::string& ssl_mode) {
         conn_str_ += "SSLMODE=" + ssl_mode + ";";
         return *this;
@@ -216,6 +211,16 @@ public:
 
     ConnectionStringBuilder& withCustomEndpoint(const bool& custom_endpoint_enabled) {
         conn_str_ += "ENABLE_CUSTOM_ENDPOINT=" + std::to_string(custom_endpoint_enabled ? 1 : 0) + ";";
+        return *this;
+    }
+
+    ConnectionStringBuilder& withCustomEndpointMonitorInterval(const int& interval_ms) {
+        conn_str_ += "CUSTOM_ENDPOINT_MONITOR_INTERVAL_MS=" + std::to_string(interval_ms) + ";";
+        return *this;
+    }
+
+    ConnectionStringBuilder& withWaitForCustomEndpointInfo(const bool& wait_for_info) {
+        conn_str_ += "WAIT_FOR_CUSTOM_ENDPOINT_INFO=" + std::to_string(wait_for_info ? 1 : 0) + ";";
         return *this;
     }
 

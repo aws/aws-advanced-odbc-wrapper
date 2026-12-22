@@ -15,6 +15,8 @@
 #ifndef TEST_COMMON_MOCK_OBJECTS_H
 #define TEST_COMMON_MOCK_OBJECTS_H
 
+#include "../../driver/util/windows_headers.h"
+
 #include "gmock/gmock.h"
 
 #include <chrono>
@@ -79,6 +81,11 @@ public:
     MOCK_METHOD(void, DisconnectAndFree, (SQLHDBC* hdbc), ());
     MOCK_METHOD(SQLRETURN, AllocDbc, (SQLHENV& henv, SQLHDBC& hdbc), ());
     MOCK_METHOD(bool, IsClosed, (SQLHDBC hdbc), (override));
+    MOCK_METHOD(RdsLibResult, BaseAllocStmt, (const SQLHDBC* wrapped_dbc, SQLHSTMT* stmt), (override));
+    MOCK_METHOD(RdsLibResult, BaseFreeStmt, (SQLHSTMT* stmt), (override));
+    MOCK_METHOD(RdsLibResult, ExecDirect, (const SQLHSTMT* stmt, const std::string& query), (override));
+    MOCK_METHOD(RdsLibResult, BindCol, (const SQLHSTMT* stmt, int column, int type, void* value, size_t size, SQLLEN* len), (override));
+    MOCK_METHOD(RdsLibResult, Fetch, (SQLHSTMT* stmt), (override));
 };
 
 class MockPluginService : public PluginService {
