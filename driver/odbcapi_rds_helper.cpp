@@ -563,6 +563,7 @@ SQLRETURN RDS_FreeStmt(
         case SQL_UNBIND:
         case SQL_RESET_PARAMS:
             {
+                const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
                 SQLRETURN ret = SQL_ERROR;
                 if (stmt->wrapped_stmt) {
                     const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeStmt>(env->driver_lib_loader, RdsFuncNames::FreeStmt,
