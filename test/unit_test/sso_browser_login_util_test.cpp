@@ -17,6 +17,7 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 
 #include <fstream>
 
@@ -120,9 +121,13 @@ protected:
 
     // Redirect the SSO token cache to an isolated so tests don't read real ~/.aws/sso/cache
     void SetUp() override {
-        const Aws::String tmp = Aws::FileSystem::CreateTempFilePath() + "-sso-cache";
-        Aws::FileSystem::CreateDirectoryIfNotExists(tmp.c_str(), true);
-        cache_dir_ = std::string(tmp.c_str());
+        // Under the system temp directory (CreateTempFilePath alone is relative to the working directory)
+        const std::filesystem::path unique_name =
+            std::filesystem::path(std::string(Aws::FileSystem::CreateTempFilePath().c_str())).filename();
+        const std::filesystem::path tmp =
+            std::filesystem::temp_directory_path() / (unique_name.string() + "-sso-cache");
+        std::filesystem::create_directories(tmp);
+        cache_dir_ = tmp.string();
 #if defined(_WIN32)
         _putenv_s("AWS_ODBC_SSO_CACHE_DIR", cache_dir_.c_str());
 #else
@@ -131,6 +136,9 @@ protected:
     }
 
     void TearDown() override {
+        // Remove the cache directory and any token files the test seeded or the code under test wrote
+        std::error_code ec;
+        std::filesystem::remove_all(cache_dir_, ec);
 #if defined(_WIN32)
         _putenv_s("AWS_ODBC_SSO_CACHE_DIR", "");
 #else
