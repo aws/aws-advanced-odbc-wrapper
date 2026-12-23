@@ -26,39 +26,12 @@
 #include <aws/sts/model/AssumeRoleWithSAMLRequest.h>
 
 #include "../../util/aws_sdk_helper.h"
+#include "../../util/cache_key_util.h"
 #include "../../util/connection_string_keys.h"
 #include "../../util/logger_wrapper.h"
 #include "../../util/map_utils.h"
 #include "../../util/rds_strings.h"
 #include "../../util/rds_utils.h"
-
-namespace {
-constexpr size_t HMAC_SECRET_LENGTH = 32;
-
-// Random per-process key. Never stored or logged.
-Aws::Utils::ByteBuffer GenerateHmacSecret() {
-    Aws::Utils::ByteBuffer buffer(HMAC_SECRET_LENGTH);
-    Aws::Utils::Crypto::CreateSecureRandomBytesImplementation()
-        ->GetBytes(buffer.GetUnderlyingData(), buffer.GetLength());
-    return buffer;
-}
-
-const Aws::Utils::ByteBuffer& CacheKeyHmacSecret() {
-    static const Aws::Utils::ByteBuffer SECRET = GenerateHmacSecret();
-    return SECRET;
-}
-
-std::string EscapeCacheKeyComponent(const std::string& component) {
-    std::string str;
-    for (const char c : component) {
-        if (c == '\\' || c == ':') {
-            str += '\\';
-        }
-        str += c;
-    }
-    return str;
-}
-}  // namespace
 
 SamlUtil::SamlUtil(std::map<std::string, std::string> connection_attributes)
     : SamlUtil(std::move(connection_attributes), nullptr, nullptr) {}
@@ -250,20 +223,9 @@ void SamlUtil::ParseIdpConfig(const std::map<std::string, std::string> &connecti
 }
 
 std::string SamlUtil::HashCacheKeySecret(const std::string& value) {
-    if (value.empty()) {
-        return "";
-    }
-    const Aws::Utils::ByteBuffer to_sign(
-        reinterpret_cast<const unsigned char*>(value.data()), value.size());
-    const Aws::Utils::ByteBuffer mac =
-        Aws::Utils::HashingUtils::CalculateSHA256HMAC(to_sign, CacheKeyHmacSecret());
-    return Aws::Utils::HashingUtils::Base64Encode(mac);
+    return CacheKeyUtil::HashSecret(value);
 }
 
 std::string SamlUtil::BuildCacheKey() {
-    std::string key = EscapeCacheKeyComponent(GetCacheKeyScope());
-    for (const std::string& component : GetCredentialsIdentity()) {
-        key.append(":").append(EscapeCacheKeyComponent(component));
-    }
-    return key;
+    return CacheKeyUtil::Build(GetCacheKeyScope(), GetCredentialsIdentity());
 }

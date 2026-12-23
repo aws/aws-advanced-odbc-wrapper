@@ -17,6 +17,7 @@
 #ifndef CONCURRENT_STACK_H
 #define CONCURRENT_STACK_H
 
+#include <algorithm>
 #include <functional>
 #include <mutex>
 #include <vector>

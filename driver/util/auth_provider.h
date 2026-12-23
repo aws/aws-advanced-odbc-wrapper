@@ -89,11 +89,14 @@ public:
     static inline const std::chrono::milliseconds
         DEFAULT_EXPIRATION_MS = std::chrono::minutes(15);
     static AuthType AuthTypeFromString(const std::string& auth_type);
+    // A token is only valid for the identity that signed it, so the identity is part of the key:
+    // a connection signing with different credentials must not be served another's token.
     static std::string BuildCacheKey(
         const std::string &server,
         const std::string &region,
         const std::string &port,
-        const std::string &username);
+        const std::string &username,
+        const std::string &credentials_identity);
     static void ClearCache();
 
 protected:
@@ -103,6 +106,9 @@ private:
     static inline std::recursive_mutex token_cache_mutex_;
     std::shared_ptr<Aws::RDS::RDSClient> rds_client_;
     bool credentials_resolved_ = true;
+    // Set wherever the credentials the RDS client signs with are set, so that the key and the
+    // signature always describe the same credentials.
+    std::string credentials_identity_;
 };
 
 #endif // AUTH_PROVIDER_H_
