@@ -31,6 +31,12 @@ public:
         SQLTCHAR *     StatementText = nullptr,
         SQLINTEGER     TextLength = -1) override;
 
+    SQLRETURN SetConnectAttr(
+        SQLHDBC        ConnectionHandle,
+        SQLINTEGER     Attribute,
+        SQLPOINTER     ValuePtr,
+        SQLINTEGER     StringLength) override;
+
     void ReleaseResources() override;
 
     void UpdateInternalConnectionInfo();
