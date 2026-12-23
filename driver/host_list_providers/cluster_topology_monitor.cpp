@@ -16,6 +16,8 @@
 
 #include <sqlext.h>
 
+#include <mutex>
+
 #include "topology_util.h"
 
 #include "../odbcapi_rds_helper.h"
@@ -93,8 +95,10 @@ ClusterTopologyMonitor::~ClusterTopologyMonitor() {
     monitoring_thread_ = nullptr;
 
     // Cleanup Handles
-    const std::lock_guard hdbc_lock(hdbc_mutex_);
+    const std::scoped_lock lock(hdbc_mutex_, node_threads_reader_hdbc_mutex_, node_threads_writer_hdbc_mutex_);
     CleanUpDbc(main_hdbc_);
+    CleanUpDbc(node_threads_reader_hdbc_);
+    CleanUpDbc(node_threads_writer_hdbc_);
     odbc_helper_->FreeEnv(&henv_);
 }
 
@@ -296,6 +300,7 @@ std::string ClusterTopologyMonitor::ConnForHost(const std::string& new_host) con
 // to the writer node indicating a failover is occurring
 // and that we need to find and update the topology
 bool ClusterTopologyMonitor::InPanicMode() const {
+    const std::lock_guard hdbc_lock(hdbc_mutex_);
     return !main_hdbc_
         || !is_writer_connection_.load();
 }
@@ -303,7 +308,12 @@ bool ClusterTopologyMonitor::InPanicMode() const {
 std::vector<HostInfo> ClusterTopologyMonitor::OpenAnyConnGetHosts() {
     SQLRETURN rc;
     bool thread_writer_verified = false;
-    if (!main_hdbc_) {
+    bool has_main_hdbc = false;
+    {
+        const std::lock_guard<std::mutex> hdbc_lock(hdbc_mutex_);
+        has_main_hdbc = (main_hdbc_ != nullptr);
+    }
+    if (!has_main_hdbc) {
         SQLHDBC local_hdbc;
         // Open a new connection
         odbc_helper_->AllocDbc(henv_, local_hdbc);
@@ -417,6 +427,13 @@ void ClusterTopologyMonitor::OnWriterVerified() {
         return;
     }
     ignore_topology_request_end_ms_.store(std::chrono::steady_clock::now() + ignore_topology_request_ms_);
+}
+
+void ClusterTopologyMonitor::SetConnections(SQLHDBC main_hdbc, SQLHDBC writer_hdbc, SQLHDBC reader_hdbc) {
+    const std::scoped_lock lock(hdbc_mutex_, node_threads_reader_hdbc_mutex_, node_threads_writer_hdbc_mutex_);
+    main_hdbc_ = std::make_shared<SQLHDBC>(main_hdbc);
+    node_threads_writer_hdbc_ = std::make_shared<SQLHDBC>(writer_hdbc);
+    node_threads_reader_hdbc_ = std::make_shared<SQLHDBC>(reader_hdbc);
 }
 
 void ClusterTopologyMonitor::HandleIgnoreTopologyTiming() {

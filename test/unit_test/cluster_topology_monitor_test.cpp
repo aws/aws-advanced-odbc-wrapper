@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -27,6 +28,7 @@
 #include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
+#include "common_mock_objects.h"
 
 namespace {
 
@@ -51,6 +53,7 @@ public:
         const std::lock_guard<std::mutex> lock(hosts_mutex_);
         test_hosts_ = hosts;
     }
+    void SetOdbcHelper(const std::shared_ptr<OdbcHelper> &odbc_helper) { test_odbc_helper_ = odbc_helper; }
     std::shared_ptr<OdbcHelper> GetOdbcHelper() override { return test_odbc_helper_; }
     std::shared_ptr<Dialect> GetDialect() override { return nullptr; }
 
@@ -74,6 +77,7 @@ public:
             HostInfo("?.xyz.us-east-2.rds.amazonaws.com", 5432)) {}
 
     using ClusterTopologyMonitor::OnWriterVerified;
+    using ClusterTopologyMonitor::SetConnections;
 
     int refresh_count = 0;
 
@@ -161,4 +165,22 @@ TEST_F(ClusterTopologyMonitorTest, ForceRefresh_AfterWindowExpired_RefreshesTopo
     EXPECT_EQ(1, monitor.refresh_count);
     ASSERT_EQ(1u, hosts.size());
     EXPECT_EQ(REFRESHED_WRITER.GetHost(), hosts[0].GetHost());
+}
+
+TEST_F(ClusterTopologyMonitorTest, Destructor_FreesAllConnections) {
+    const auto odbc = std::make_shared<testing::NiceMock<MockOdbcHelper>>();
+    plugin_service_->SetOdbcHelper(odbc);
+
+    const auto main_hdbc = reinterpret_cast<SQLHDBC>(0x1);
+    const auto writer_hdbc = reinterpret_cast<SQLHDBC>(0x2);
+    const auto reader_hdbc = reinterpret_cast<SQLHDBC>(0x3);
+
+    EXPECT_CALL(*odbc, DisconnectAndFree(testing::Pointee(main_hdbc)));
+    EXPECT_CALL(*odbc, DisconnectAndFree(testing::Pointee(writer_hdbc)));
+    EXPECT_CALL(*odbc, DisconnectAndFree(testing::Pointee(reader_hdbc)));
+    {
+        TestClusterTopologyMonitor monitor(plugin_service_, LONG_WINDOW);
+        monitor.SetConnections(main_hdbc, writer_hdbc, reader_hdbc);
+        // Going out of scope triggers destructor.
+    }
 }
