@@ -63,6 +63,8 @@
 #include <vector>
 
 #include "error.h"
+#include "util/base_handle_guard.h"
+#include "util/cancel_state.h"
 
 /* Forward Declarations */
 struct ENV;
@@ -120,6 +122,8 @@ struct DBC {
     uint16_t unnamed_cursor_count;
     std::list<DESC*> desc_list;
     SQLHDBC wrapped_dbc = SQL_NULL_HDBC;
+    // Guards the statements' base handles against a concurrent SQLCancel (see STMT::wrapped_stmt)
+    BaseHandleGuard base_handles;
     CONN_STATUS conn_status;
     TRANSACTION_STATUS transaction_status;
     bool auto_commit = true;  // By default, drivers will be in auto commit mode
@@ -130,6 +134,8 @@ struct DBC {
     // Connection Information, i.e. Server, Port, UID, Pass, Plugin Info, etc
     std::map<std::string, std::string> conn_attr;  // Key, Value
     bool allow_interactive_auth = false;
+    // The driver manager said how wide the app's SQLWCHAR is (iODBC's SQL_ATTR_APP_WCHAR_TYPE)
+    bool app_wchar_type_known = false;
     BasePlugin* plugin_head = nullptr;
     std::shared_ptr<PluginService> plugin_service;
     std::unique_ptr<ErrInfo> err;
@@ -170,12 +176,21 @@ struct STMT {
     // TODO - Do we need lock?
     std::recursive_mutex lock;
     DBC* dbc;
-    SQLHSTMT wrapped_stmt = SQL_NULL_HSTMT;
+    // The running SQLExecDirect or SQLExecute, for an SQLCancel from another thread
+    CancelState cancel;
+    // SQLCancel reads it from another thread without `lock`: stored and nulled only through dbc->base_handles
+    // (OdbcHelper::SetWrappedStmt, FreeWrappedStmt, ReleaseBaseHandles), which also hands the frees and base
+    // disconnects the driver makes during a call (failover, read/write splitting) to a cancel still in the base driver.
+    // Readers that hold `lock` need nothing more.
+    WrappedStmt wrapped_stmt;
 
     DESC* app_row_desc = SQL_NULL_HANDLE;
     DESC* app_param_desc = SQL_NULL_HANDLE;
     DESC* imp_row_desc = SQL_NULL_HANDLE;
     DESC* imp_param_desc = SQL_NULL_HANDLE;
+    // The ARD and APD set with SQLSetStmtAttr; nullptr while the implicit ones are used.
+    DESC* explicit_row_desc = nullptr;
+    DESC* explicit_param_desc = nullptr;
 
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
@@ -185,6 +200,9 @@ struct STMT {
     std::vector<BoundColBuffer> bound_col_buffers;      // Intercepted WCHAR column bindings
     std::vector<BoundParamBuffer> bound_param_buffers;  // Intercepted WCHAR param bindings
     bool put_data_char_conversion = false;
+    // An SQLExecute or SQLExecDirect returned SQL_NEED_DATA: the SQLParamData that ends its data-at-execution
+    // parameters runs the statement, and its output parameters come back then.
+    bool execute_needs_data = false;
 
     std::unique_ptr<ErrInfo> err;
     char sql_error_called = 0;
@@ -197,6 +215,8 @@ struct DESC {
     std::recursive_mutex lock;
     // TODO - What to put here
     DBC* dbc;
+    // The statement that owns this implicit descriptor; nullptr for one from SQLAllocHandle.
+    STMT* stmt = nullptr;
     SQLHDESC wrapped_desc = SQL_NULL_HDESC;
     std::unique_ptr<ErrInfo> err;
     char sql_error_called = 0;

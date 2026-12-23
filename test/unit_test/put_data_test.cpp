@@ -123,7 +123,7 @@ protected:
         dbc_->plugin_service = std::make_shared<PluginService>(loader_, &env_, std::map<std::string, std::string>{});
         stmt_ = new STMT();
         stmt_->dbc = dbc_;
-        stmt_->wrapped_stmt = reinterpret_cast<SQLHSTMT>(0x1);
+        OdbcHelper::SetWrappedStmt(stmt_, reinterpret_cast<SQLHSTMT>(0x1));
         stmt_->put_data_char_conversion = true;
     }
 

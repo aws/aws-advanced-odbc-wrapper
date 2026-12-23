@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
+#include <limits>
+
 #include "error.h"
 #include "odbcapi_guard.h"
 #include "odbcapi_rds_helper.h"
@@ -22,11 +25,47 @@
 // Unicode buffer helpers
 #if UNICODE && !defined(_WIN32)
 namespace {
-void ConvertBoundColBuffersAfterFetch(STMT* stmt) {
+// Writes a binding's copy into the app's buffer in whole characters of the app's width with a NUL, and the whole
+// value's length in the app's bytes. Returns whether the app's buffer doesn't hold the whole value.
+bool CopyBoundValueToApp(std::vector<SQLTCHAR>& local_buf, SQLLEN base_bytes, bool use_4_base, bool use_4_app,
+                         SQLPOINTER app_ptr, SQLLEN app_buf_len, SQLLEN* app_len_ptr) {
+    const size_t base_char_size = use_4_base ? sizeof(SQLTCHAR) * 2 : sizeof(SQLTCHAR);
+    const size_t app_char_size = use_4_app ? sizeof(SQLTCHAR) * 2 : sizeof(SQLTCHAR);
+    const size_t copy_chars = local_buf.size() * sizeof(SQLTCHAR) / base_char_size;
+    const std::string value = ConvertUserAppToUTF8(use_4_base, local_buf.data(),
+        static_cast<SQLINTEGER>(std::min<size_t>(copy_chars, std::numeric_limits<SQLINTEGER>::max())));
+    const size_t app_chars = app_buf_len > 0 ? static_cast<size_t>(app_buf_len) / app_char_size : 0;
+    size_t full = CopyUTF8ToAppChars(value, app_ptr, app_chars, use_4_app);
+    const size_t held = use_4_base ? Utf::Utf8ToUtf32(value).size() : Utf::Utf8ToUtf16(value).size();
+    // A value the base driver cut: each of its characters the copy lacks counts as one of the app's.
+    const size_t base_chars = static_cast<size_t>(base_bytes) / base_char_size;
+    if (base_chars > held) {
+        full += base_chars - held;
+    }
+    if (app_len_ptr != nullptr) {
+        *app_len_ptr = static_cast<SQLLEN>(full * app_char_size);
+    }
+    return full >= app_chars;
+}
+
+// A fetch or an execute whose bound value the wrapper cut for the app: SQL_SUCCESS_WITH_INFO with 01004, unless the
+// base driver already returned a warning (its record stays) or an error.
+SQLRETURN ReportBoundValueCut(STMT* stmt, SQLRETURN ret, bool cut, const char* function, const char* value) {
+    if (!cut || ret != SQL_SUCCESS) {
+        return ret;
+    }
+    ClearError(stmt);
+    stmt->err = std::make_unique<ErrInfo>(std::string(function) + " - " + value + " was truncated",
+                                          WARN_STRING_DATA_RIGHT_TRUNCATED);
+    return SQL_SUCCESS_WITH_INFO;
+}
+
+SQLRETURN ConvertBoundColBuffersAfterFetch(STMT* stmt, SQLRETURN ret, const char* function) {
     std::vector<BoundColBuffer>& buffers = stmt->bound_col_buffers;
     if (buffers.empty()) {
-        return;
+        return ret;
     }
+    bool cut = false;
 
     const bool use_4_base = stmt->dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
     const bool use_4_app = stmt->dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
@@ -39,38 +78,14 @@ void ConvertBoundColBuffersAfterFetch(STMT* stmt) {
             continue;
         }
 
-        SQLTCHAR* local = buffer.local_buf.data();
-
-        // If base driver is 4-byte, convert UTF-32 to UTF-16 in place
-        if (use_4_base) {
-            const size_t char_count = 1 + (static_cast<size_t>(*buffer.local_str_len) / sizeof(SQLTCHAR) / 2);
-            Convert4To2ByteString(true, local, nullptr, char_count);
-        }
-
-        // Copy to user's buffer in the expected encoding
-        const size_t src_len = UShortStrlen(reinterpret_cast<const uint16_t *>(local));
-        const size_t dst_len = use_4_app
-            ? static_cast<size_t>(buffer.app_buf_len) / 4
-            : static_cast<size_t>(buffer.app_buf_len) / 2;
-        if (use_4_app) {
-            ConvertUTF16ToUTF32(local, static_cast<SQLTCHAR*>(buffer.app_ptr), src_len, dst_len);
-            if (buffer.app_str_len_ptr) {
-                *buffer.app_str_len_ptr = static_cast<SQLLEN>(src_len) * 4;
-            }
-        } else {
-            const size_t max_chars = dst_len > 0 ? dst_len - 1 : 0;
-            const size_t copy_chars = src_len < max_chars ? src_len : max_chars;
-            SQLTCHAR* dst = reinterpret_cast<SQLTCHAR*>(buffer.app_ptr);
-            std::memcpy(dst, local, copy_chars * sizeof(SQLTCHAR));
-            dst[copy_chars] = '\0';
-            if (buffer.app_str_len_ptr) {
-                *buffer.app_str_len_ptr = static_cast<SQLLEN>(src_len * sizeof(SQLTCHAR));
-            }
-        }
+        cut = CopyBoundValueToApp(buffer.local_buf, *buffer.local_str_len, use_4_base, use_4_app, buffer.app_ptr,
+                                  buffer.app_buf_len, buffer.app_str_len_ptr) || cut;
     }
+    return ReportBoundValueCut(stmt, ret, cut, function, "A bound column's value");
 }
+} // namespace
 
-void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
+void RDS_ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
     const DBC* dbc = stmt->dbc;
     const ENV* env = dbc->env;
 
@@ -92,9 +107,11 @@ void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
             continue;
         }
 
-        const SQLLEN app_ind = buffer.app_str_len_ptr ? *buffer.app_str_len_ptr : 0;
-        if (app_ind == SQL_NULL_DATA) {
-            *buffer.local_str_len = SQL_NULL_DATA;
+        // A NULL indicator: the text ends in a NUL, as for SQL_NTS.
+        const SQLLEN app_ind = buffer.app_str_len_ptr ? *buffer.app_str_len_ptr : SQL_NTS;
+        // NULL, the column's default or no value: the base driver gets the indicator, and the buffer isn't read.
+        if (app_ind == SQL_NULL_DATA || app_ind == SQL_DEFAULT_PARAM || app_ind == SQL_COLUMN_IGNORE) {
+            *buffer.local_str_len = app_ind;
             continue;
         }
         // Skip as data will be put by SQLPutData
@@ -103,86 +120,43 @@ void ConvertBoundParamBuffersBeforeExecute(STMT* stmt) {
             continue;
         }
 
-        const SQLTCHAR* app_data = static_cast<const SQLTCHAR*>(buffer.app_ptr);
-
-        // Get explicit user length or get length of app_data
-        size_t char_count;
-        if (app_ind == SQL_NTS || app_ind < 0) {
-            char_count = UShortStrlen(reinterpret_cast<const uint16_t*>(app_data), use_4_app);
-        } else {
-            char_count = static_cast<size_t>(app_ind);
-            // app_ind is byte count, divide by app's SQLWCHAR size
-            char_count = use_4_app
-                ? char_count / 4
-                : char_count / 2;
+        // app_ind counts bytes of the app's SQLWCHAR; the conversion reads no more than that, or to the NUL.
+        const SQLLEN app_char_size = static_cast<SQLLEN>(use_4_app ? sizeof(SQLTCHAR) * 2 : sizeof(SQLTCHAR));
+        const SQLINTEGER app_chars = app_ind == SQL_NTS || app_ind < 0
+            ? SQL_NTS
+            : static_cast<SQLINTEGER>(std::min<SQLLEN>(app_ind / app_char_size, std::numeric_limits<SQLINTEGER>::max()));
+        const std::vector<SQLTCHAR> converted = ConvertUserAppInputToBaseDriver(use_4_app, use_4_base,
+            static_cast<SQLTCHAR*>(buffer.app_ptr), app_chars);
+        if (converted.size() > buffer.local_buf.size()) {
+            buffer.local_buf.resize(converted.size(), 0);
         }
-
-        // Length of the text in UTF-16 units. A 4-byte app is converted first, since supplementary
-        // characters take two units, and so that no more than the app's char_count characters are read.
-        std::u16string app_utf16;
-        size_t utf16_len = char_count;
-        if (use_4_app) {
-            std::u32string utf32;
-            for (size_t i = 0; i < char_count; i++) {
-                const char32_t cp = ReadUtf32Char(app_data, i);
-                if (cp == 0) {
-                    break;
-                }
-                utf32.push_back(cp);
-            }
-            app_utf16 = Utf::Utf32ToUtf16(utf32.data(), utf32.size());
-            utf16_len = app_utf16.size();
-        }
-
-        // Resize local buffer to runtime length of app_data
-        const size_t app_data_size = 1 + utf16_len;
-        const size_t local_buf_resize = use_4_base
-            ? app_data_size * 2
-            : app_data_size;
-        if (local_buf_resize > buffer.local_buf.size()) {
-            buffer.local_buf.resize(local_buf_resize, 0);
-        }
-
-        if (use_4_app) {
-            // User app UTF32 -> local buffer UTF16
-            std::copy(app_utf16.begin(), app_utf16.end(), buffer.local_buf.begin());
-            buffer.local_buf[utf16_len] = 0;
-        } else {
-            // Copy as-is
-            const size_t src_len = char_count;
-            const size_t max_copy = static_cast<size_t>(buffer.local_buf.size());
-            const size_t copy_len = src_len < max_copy ? src_len : max_copy;
-            std::memcpy(buffer.local_buf.data(), app_data, copy_len * sizeof(SQLTCHAR));
-            buffer.local_buf[copy_len] = 0;
-        }
-
-        if (use_4_base) {
-            // Expand to UTF32 if needed
-            ExpandUTF16ToUTF32InPlace(buffer.local_buf.data(), app_data_size, buffer.local_buf.size());
-        }
+        std::copy(converted.begin(), converted.end(), buffer.local_buf.begin());
 
         *buffer.local_str_len = SQL_NTS;
 
-        // Rebind parameter
+        // Rebind the copy, which may have grown, with its own size.
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(
             env->driver_lib_loader, RdsFuncNames::BindParameter, stmt->wrapped_stmt,
             buffer.param_number, buffer.input_output_type, buffer.value_type, buffer.param_type, buffer.column_size,
-            buffer.decimal_digits, buffer.local_buf.data(), buffer.app_buf_len, buffer.local_str_len.get()
+            buffer.decimal_digits, buffer.local_buf.data(), static_cast<SQLLEN>(buffer.local_buf.size() * sizeof(SQLTCHAR)),
+            buffer.local_str_len.get()
         );
     }
 }
 
-void ConvertBoundParamBuffersAfterExecute(STMT* stmt) {
+SQLRETURN RDS_ConvertBoundParamBuffersAfterExecute(STMT* stmt, SQLRETURN ret, const char* function) {
     std::vector<BoundParamBuffer>& bindings = stmt->bound_param_buffers;
     if (bindings.empty()) {
-        return;
+        return ret;
     }
+    bool cut = false;
 
     const bool use_4_base = stmt->dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
     const bool use_4_app = stmt->dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
 
     for (BoundParamBuffer& param : bindings) {
-        if (param.input_output_type == SQL_PARAM_INPUT) {
+        // Data at execution: no copy.
+        if (param.input_output_type == SQL_PARAM_INPUT || param.local_buf.empty()) {
             continue;
         }
 
@@ -193,37 +167,11 @@ void ConvertBoundParamBuffersAfterExecute(STMT* stmt) {
             continue;
         }
 
-        SQLTCHAR* local = param.local_buf.data();
-
-        // If base driver is 4-byte, convert UTF-32 to UTF-16 in place
-        if (use_4_base) {
-            const size_t char_count = 1 + (static_cast<size_t>(*param.local_str_len) / sizeof(SQLTCHAR) / 2);
-            Convert4To2ByteString(true, local, nullptr, char_count);
-        }
-
-        // Copy to user's buffer in the expected encoding
-        const size_t src_len = UShortStrlen(reinterpret_cast<const uint16_t*>(local));
-        const size_t dst_len = use_4_app
-            ? static_cast<size_t>(param.app_buf_len) / 4
-            : static_cast<size_t>(param.app_buf_len) / 2;
-        if (use_4_app) {
-            ConvertUTF16ToUTF32(local, static_cast<SQLTCHAR*>(param.app_ptr), src_len, dst_len);
-            if (param.app_str_len_ptr) {
-                *param.app_str_len_ptr = static_cast<SQLLEN>(src_len) * 4;
-            }
-        } else {
-            const size_t max_chars = dst_len > 0 ? dst_len - 1 : 0;
-            const size_t copy_chars = src_len < max_chars ? src_len : max_chars;
-            SQLTCHAR* dst = static_cast<SQLTCHAR*>(param.app_ptr);
-            std::memcpy(dst, local, copy_chars * sizeof(SQLTCHAR));
-            dst[copy_chars] = '\0';
-            if (param.app_str_len_ptr) {
-                *param.app_str_len_ptr = static_cast<SQLLEN>(src_len) * 2;
-            }
-        }
+        cut = CopyBoundValueToApp(param.local_buf, *param.local_str_len, use_4_base, use_4_app, param.app_ptr,
+                                  param.app_buf_len, param.app_str_len_ptr) || cut;
     }
+    return ReportBoundValueCut(stmt, ret, cut, function, "An output parameter's value");
 }
-} // namespace
 #endif
 
 namespace {
@@ -326,51 +274,55 @@ SQLRETURN SQL_API SQLBindCol(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
-
+        SQLPOINTER bind_ptr = TargetValuePtr;
         #if UNICODE && !defined(_WIN32)
-        {
-            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
-            const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
-
-            std::vector<BoundColBuffer>& bindings = stmt->bound_col_buffers;
-            if (TargetValuePtr == nullptr) {
-                // Unbind single column
-                bindings.erase(
-                    std::remove_if(bindings.begin(), bindings.end(),
-                        [ColumnNumber](const BoundColBuffer &b) { return b.column_number == ColumnNumber; }),
-                    bindings.end());
-            } else if ((use_4_base || use_4_app) && TargetType == SQL_C_TCHAR && BufferLength > 0) {
-                bindings.erase(
-                    std::remove_if(bindings.begin(), bindings.end(),
-                        [ColumnNumber](const BoundColBuffer &b) { return b.column_number == ColumnNumber; }),
-                    bindings.end());
-
-                const size_t local_buf_size = use_4_base
-                    ? static_cast<size_t>(BufferLength) * 2
-                    : static_cast<size_t>(BufferLength);
-
-                BoundColBuffer new_buffer;
-                new_buffer.column_number = ColumnNumber;
-                new_buffer.app_ptr = TargetValuePtr;
-                new_buffer.app_buf_len = BufferLength;
-                new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
-                new_buffer.local_buf.resize(local_buf_size, 0);
-                bindings.push_back(std::move(new_buffer));
-
-                BoundColBuffer& ref = bindings.back();
-                const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindCol>(env->driver_lib_loader, RdsFuncNames::BindCol,
-                    stmt->wrapped_stmt, ColumnNumber, TargetType, ref.local_buf.data(),
-                    BufferLength, ref.local_str_len.get()
-                );
-                return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        SQLLEN bind_len = BufferLength;
+        #else
+        const SQLLEN bind_len = BufferLength;
+        #endif
+        SQLLEN* bind_ind = StrLen_or_IndPtr;
+        #if UNICODE && !defined(_WIN32)
+        // When the app's and the base driver's SQLWCHARs differ, the base driver gets a copy in its own width, also for a
+        // BufferLength of 0, so that the length comes back in the app's bytes.
+        const bool intercepted = dbc->plugin_service->GetOdbcHelper()->NeedsConversion()
+            && TargetValuePtr != nullptr && TargetType == SQL_C_TCHAR && BufferLength >= 0;
+        BoundColBuffer new_buffer;
+        if (intercepted) {
+            if (RDS_RefuseCopiedBinding(stmt, true, "SQLBindCol")) {
+                return SQL_ERROR;
             }
+            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+            const size_t local_buf_size = use_4_base
+                ? static_cast<size_t>(BufferLength) * 2
+                : static_cast<size_t>(BufferLength);
+            const size_t base_char_size = use_4_base ? 2 : 1;
+
+            new_buffer.column_number = ColumnNumber;
+            new_buffer.app_ptr = TargetValuePtr;
+            new_buffer.app_buf_len = BufferLength;
+            new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
+            new_buffer.local_buf.resize(std::max(local_buf_size, 2 * base_char_size), 0);
+            bind_ptr = new_buffer.local_buf.data();
+            bind_len = static_cast<SQLLEN>(new_buffer.local_buf.size() * sizeof(SQLTCHAR));
+            bind_ind = new_buffer.local_str_len.get();
         }
         #endif
 
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindCol>(env->driver_lib_loader, RdsFuncNames::BindCol,
-            stmt->wrapped_stmt, ColumnNumber, TargetType, TargetValuePtr, BufferLength, StrLen_or_IndPtr
+            stmt->wrapped_stmt, ColumnNumber, TargetType, bind_ptr, bind_len, bind_ind
         );
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        #if UNICODE && !defined(_WIN32)
+        // Any new binding replaces the column's old copy, which each fetch would still write into the app's old buffer.
+        if (SQL_SUCCEEDED(ret)) {
+            std::erase_if(stmt->bound_col_buffers,
+                [ColumnNumber](const BoundColBuffer& b) { return b.column_number == ColumnNumber; });
+            if (intercepted) {
+                stmt->bound_col_buffers.push_back(std::move(new_buffer));
+            }
+        }
+        #endif
+        return ret;
     });
 }
 
@@ -400,99 +352,65 @@ SQLRETURN SQL_API SQLBindParameter(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
-
+        SQLPOINTER bind_ptr = ParameterValuePtr;
         #if UNICODE && !defined(_WIN32)
-        {
-            const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
-            const bool use_4_app = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesUserApp();
+        SQLLEN bind_len = BufferLength;
+        #else
+        const SQLLEN bind_len = BufferLength;
+        #endif
+        SQLLEN* bind_ind = StrLen_or_IndPtr;
+        #if UNICODE && !defined(_WIN32)
+        // When the SQLWCHARs differ, the base driver gets a copy in its own width, or for data at execution the app's buffer
+        // as its token. Only then is the indicator read: before an execute it may be no valid address (bind offsets).
+        const bool wide = dbc->plugin_service->GetOdbcHelper()->NeedsConversion() && ValueType == SQL_C_TCHAR;
+        const bool is_data_at_exec = wide && StrLen_or_IndPtr != nullptr
+            && (*StrLen_or_IndPtr == SQL_DATA_AT_EXEC || *StrLen_or_IndPtr <= SQL_LEN_DATA_AT_EXEC(0));
+        const bool intercepted = wide && (ParameterValuePtr != nullptr || is_data_at_exec);
+        BoundParamBuffer new_buffer;
+        if (intercepted) {
+            if (RDS_RefuseCopiedBinding(stmt, false, "SQLBindParameter")) {
+                return SQL_ERROR;
+            }
+            new_buffer.param_number = ParameterNumber;
+            new_buffer.input_output_type = InputOutputType;
+            new_buffer.value_type = ValueType;
+            new_buffer.param_type = ParameterType;
+            new_buffer.column_size = ColumnSize;
+            new_buffer.decimal_digits = DecimalDigits;
+            new_buffer.app_ptr = ParameterValuePtr;
+            new_buffer.app_buf_len = BufferLength;
+            new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
 
-            std::vector<BoundParamBuffer>& bindings = stmt->bound_param_buffers;
-            if ((use_4_base || use_4_app) && ValueType == SQL_C_TCHAR) {
-                bindings.erase(
-                    std::remove_if(bindings.begin(), bindings.end(),
-                        [ParameterNumber](const BoundParamBuffer& b) { return b.param_number == ParameterNumber; }),
-                    bindings.end());
-
-                // Data to be handled at execute runtime
-                const bool is_data_at_exec = (StrLen_or_IndPtr != nullptr) &&
-                    (
-                        *StrLen_or_IndPtr == SQL_DATA_AT_EXEC
-                        || *StrLen_or_IndPtr <= SQL_LEN_DATA_AT_EXEC(0)
-                    );
-
-                BoundParamBuffer new_buffer;
-                new_buffer.param_number = ParameterNumber;
-                new_buffer.input_output_type = InputOutputType;
-                new_buffer.value_type = ValueType;
-                new_buffer.param_type = ParameterType;
-                new_buffer.column_size = ColumnSize;
-                new_buffer.decimal_digits = DecimalDigits;
-                new_buffer.app_ptr = ParameterValuePtr;
-                new_buffer.app_buf_len = BufferLength;
-                new_buffer.app_str_len_ptr = StrLen_or_IndPtr;
-
-                // Get explicit user length or get length of app_data
-                const SQLLEN app_ind = new_buffer.app_str_len_ptr ? *new_buffer.app_str_len_ptr : 0;
-                size_t char_count = 0;
-                if (app_ind == SQL_NTS) {
-                    char_count = UShortStrlen(reinterpret_cast<const uint16_t*>(new_buffer.app_ptr), use_4_app);
-                } else {
-                    char_count = static_cast<size_t>(app_ind);
-                    // app_ind is byte count, divide by app's SQLWCHAR size
-                    char_count = use_4_app
-                        ? char_count / 4
-                        : char_count / 2;
-                }
-                const size_t str_len_bytes = use_4_base
-                    ? char_count * 4
-                    : char_count * 2;
-
-                if (ParameterValuePtr != nullptr && BufferLength > 0 && !is_data_at_exec) {
-                    // Create a buffer if the input size was set
-                    const size_t local_buf_size = use_4_base
-                        ? static_cast<size_t>(BufferLength) * 2
-                        : static_cast<size_t>(BufferLength);
-                    new_buffer.local_buf.resize(1 + local_buf_size, 0);
-                    *new_buffer.local_str_len = static_cast<SQLLEN>(str_len_bytes);
-                } else if (!is_data_at_exec) {
-                    // Pass null data to underlying if user did not pass data at exec
-                    const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(
-                        env->driver_lib_loader, RdsFuncNames::BindParameter, stmt->wrapped_stmt,
-                        ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize,
-                        DecimalDigits, ParameterValuePtr, BufferLength, StrLen_or_IndPtr
-                    );
-                    return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-                }
-
-                bindings.push_back(std::move(new_buffer));
-                BoundParamBuffer& ref = bindings.back(); // Get stored reference instead of local stack reference
-
-                // If data_at_exec, pass original pointer
-                // so the driver can return token location properly
-                SQLPOINTER bind_ptr = is_data_at_exec
-                    ? ParameterValuePtr
-                    : ref.local_buf.data();
-                const SQLLEN bind_len = is_data_at_exec
-                    ? BufferLength
-                    : static_cast<SQLLEN>(ref.local_buf.size() * sizeof(SQLTCHAR));
-                SQLLEN* bind_itr = is_data_at_exec
-                    ? StrLen_or_IndPtr
-                    : ref.local_str_len.get();
-
-                const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(
-                    env->driver_lib_loader, RdsFuncNames::BindParameter, stmt->wrapped_stmt,
-                    ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize,
-                    DecimalDigits, bind_ptr, bind_len, bind_itr
-                );
-                return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+            if (!is_data_at_exec) {
+                // Filled before each execute, growing to the value; room for at least one base character and a NUL.
+                const bool use_4_base = dbc->plugin_service->GetOdbcHelper()->GetUse4BytesBaseDriver();
+                const size_t app_buf_len = BufferLength > 0 ? static_cast<size_t>(BufferLength) : 0;
+                const size_t local_buf_size = use_4_base ? app_buf_len * 2 : app_buf_len;
+                const size_t base_char_size = use_4_base ? 2 : 1;
+                new_buffer.local_buf.resize(std::max(1 + local_buf_size, 2 * base_char_size), 0);
+                *new_buffer.local_str_len = SQL_NTS;
+                bind_ptr = new_buffer.local_buf.data();
+                bind_len = static_cast<SQLLEN>(new_buffer.local_buf.size() * sizeof(SQLTCHAR));
+                bind_ind = new_buffer.local_str_len.get();
             }
         }
         #endif
 
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBindParameter>(env->driver_lib_loader, RdsFuncNames::BindParameter,
-            stmt->wrapped_stmt, ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize, DecimalDigits, ParameterValuePtr, BufferLength, StrLen_or_IndPtr
+            stmt->wrapped_stmt, ParameterNumber, InputOutputType, ValueType, ParameterType, ColumnSize, DecimalDigits, bind_ptr, bind_len, bind_ind
         );
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        #if UNICODE && !defined(_WIN32)
+        // Any new binding replaces the parameter's old copy, which each execute would still rebind over it.
+        if (SQL_SUCCEEDED(ret)) {
+            std::erase_if(stmt->bound_param_buffers,
+                [ParameterNumber](const BoundParamBuffer& b) { return b.param_number == ParameterNumber; });
+            if (intercepted) {
+                stmt->bound_param_buffers.push_back(std::move(new_buffer));
+            }
+        }
+        #endif
+        return ret;
     });
 }
 
@@ -515,9 +433,19 @@ SQLRETURN SQL_API SQLBulkOperations(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        // The base driver would add, update, delete or fetch rows through the copies of the SQL_C_WCHAR columns.
+        if (RDS_HasOneRowCopies(stmt, true)) {
+            return RDS_WcharCopiesError(stmt, "SQLBulkOperations", "A bulk operation");
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLBulkOperations>(env->driver_lib_loader, RdsFuncNames::BulkOperations,
             stmt->wrapped_stmt, Operation
         );
+    #if UNICODE && !defined(_WIN32)
+        // Its own data at execution, if any: the next SQLParamData ends no SQLExecute's or SQLExecDirect's.
+        stmt->execute_needs_data = false;
+    #endif
         return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     });
 }
@@ -527,22 +455,7 @@ SQLRETURN SQL_API SQLCancel(
 {
     return OdbcApiGuard::GuardedCall<STMT>("SQLCancel", static_cast<SQLHANDLE>(StatementHandle), [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancel";
-        if (!HasEnvAccess<STMT>(StatementHandle)) {
-            return SQL_INVALID_HANDLE;
-        }
-        STMT* stmt = static_cast<STMT*>(StatementHandle);
-        const DBC* dbc = stmt->dbc;
-        const ENV* env = dbc->env;
-
-        const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-
-        if (!HasWrappedHandle(stmt)) {
-            return SQL_INVALID_HANDLE;
-        }
-        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
-            stmt->wrapped_stmt
-        );
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return RDS_SQLCancel(StatementHandle);
     });
 }
 
@@ -553,32 +466,12 @@ SQLRETURN SQL_API SQLCancelHandle(
     return OdbcApiGuard::GuardedCallByType("SQLCancelHandle", HandleType, Handle, [&]() -> SQLRETURN {
         LOG(INFO) << "Entering SQLCancelHandle";
         DESC* desc;
-        STMT* stmt;
         DBC* dbc;
         ENV* env;
-        RdsLibResult res;
         SQLRETURN ret = SQL_ERROR;
         switch (HandleType) {
             case SQL_HANDLE_STMT:
-                if (!HasEnvAccess<STMT>(Handle)) {
-                    return SQL_INVALID_HANDLE;
-                }
-                {
-                    stmt = static_cast<STMT*>(Handle);
-                    dbc = stmt->dbc;
-                    env = dbc->env;
-
-                    const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-
-                    if (!HasWrappedHandle(stmt)) {
-                        return SQL_INVALID_HANDLE;
-                    }
-                    res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCancel>(env->driver_lib_loader, RdsFuncNames::Cancel,
-                        stmt->wrapped_stmt
-                    );
-                    ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
-                }
-                break;
+                return RDS_SQLCancel(Handle);
             case SQL_HANDLE_ENV:
             {
                 if (!HasEnvAccess<ENV>(Handle)) {
@@ -713,25 +606,29 @@ SQLRETURN SQL_API SQLCopyDesc(
         if (!HasWrappedHandle(dst_desc)) {
             return SQL_INVALID_HANDLE;
         }
-        DBC* src_dbc = src_desc->dbc;
+        const DBC* src_dbc = src_desc->dbc;
         const ENV* src_env = src_dbc->env;
 
-        const std::lock_guard<std::recursive_mutex> lock_guard_src(src_desc->lock);
-        const std::lock_guard<std::recursive_mutex> lock_guard_dst(dst_desc->lock);
+    #if UNICODE && !defined(_WIN32)
+        // Before the descriptors' locks: a statement's lock is taken before its descriptors'. The copies of a statement's
+        // SQL_C_WCHAR bindings are its own: no other descriptor may point at them, nor may its own lose them.
+        const bool refused = RDS_HasOneRowCopies(src_desc) || RDS_HasOneRowCopies(dst_desc);
+    #endif
+        // Both at once: SQLCopyDesc(A, B) and SQLCopyDesc(B, A) on two threads, each taking them in turn, could deadlock.
+        const std::scoped_lock lock_guard(src_desc->lock, dst_desc->lock);
+        // The call's diagnostics go to the target.
+        ClearError(dst_desc);
+    #if UNICODE && !defined(_WIN32)
+        if (refused) {
+            return RDS_WcharCopiesError(dst_desc, "SQLCopyDesc", "Copying to or from this ARD or APD");
+        }
+    #endif
 
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLCopyDesc>(src_env->driver_lib_loader, RdsFuncNames::CopyDesc,
             src_desc->wrapped_desc, dst_desc->wrapped_desc
         );
-        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_DESC, dst_desc, res);
-
-        // Move to use new DBC
-        if (dst_desc->dbc) {
-            dst_desc->dbc->desc_list.remove(dst_desc);
-        }
-        src_dbc->desc_list.emplace_back(dst_desc);
-        dst_desc->dbc = src_desc->dbc;
-
-        return ret;
+        // Only the target's fields change; it stays on its own connection.
+        return RDS_ProcessLibRes(SQL_HANDLE_DESC, dst_desc, res);
     });
 }
 
@@ -801,6 +698,9 @@ SQLRETURN SQL_API SQLDisconnect(
         if (!HasWrappedHandle(dbc)) {
             return SQL_INVALID_HANDLE;
         }
+        // The app's descriptors lose their base descriptors first, as OdbcHelper::Disconnect does: psqlODBC before
+        // 18.00.0002 frees them in its SQLDisconnect, so freeing the descriptors the app left would free them again.
+        OdbcHelper::FreeWrappedDescs(env->driver_lib_loader, dbc);
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(env->driver_lib_loader, RdsFuncNames::Disconnect,
             dbc->wrapped_dbc
         );
@@ -833,16 +733,22 @@ SQLRETURN SQL_API SQLExecute(
         }
         STMT* stmt = static_cast<STMT*>(StatementHandle);
         DBC* dbc = stmt->dbc;
+        // Cancelable from here, also while waiting for dbc->lock
+        CancelState::Scope cancel_scope(stmt->cancel);
 
         // Lock DBC to prevent connection swap race condition
         const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc->lock);
         const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
         ClearError(stmt);
+        // The running call from here; a cancel that came while it waited stops it now, before any plugin runs
+        if (cancel_scope.Enter()) {
+            return RDS_StatementCanceled(stmt);
+        }
 
         SQLRETURN rc = SQL_ERROR;
         if (dbc->plugin_head) {
             #if UNICODE && !defined(_WIN32)
-                ConvertBoundParamBuffersBeforeExecute(stmt);
+                RDS_ConvertBoundParamBuffersBeforeExecute(stmt);
             #endif
             rc = dbc->plugin_head->Execute(StatementHandle);
         } else {
@@ -851,8 +757,9 @@ SQLRETURN SQL_API SQLExecute(
         }
 
     #if UNICODE && !defined(_WIN32)
+        stmt->execute_needs_data = rc == SQL_NEED_DATA;
         if (SQL_SUCCEEDED(rc)) {
-            ConvertBoundParamBuffersAfterExecute(stmt);
+            rc = RDS_ConvertBoundParamBuffersAfterExecute(stmt, rc, "SQLExecute");
         }
     #endif
 
@@ -886,13 +793,13 @@ SQLRETURN SQL_API SQLExtendedFetch(
             stmt->wrapped_stmt, FetchOrientation, FetchOffset, RowCountPtr, RowStatusArray
         );
 
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     #if UNICODE && !defined(_WIN32)
-        if (SQL_SUCCEEDED(res.fn_result)) {
-            ConvertBoundColBuffersAfterFetch(stmt);
+        if (SQL_SUCCEEDED(ret)) {
+            return ConvertBoundColBuffersAfterFetch(stmt, ret, "SQLExtendedFetch");
         }
     #endif
-
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return ret;
     });
 }
 
@@ -918,13 +825,13 @@ SQLRETURN SQL_API SQLFetch(
             stmt->wrapped_stmt
         );
 
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     #if UNICODE && !defined(_WIN32)
-        if (SQL_SUCCEEDED(res.fn_result)) {
-            ConvertBoundColBuffersAfterFetch(stmt);
+        if (SQL_SUCCEEDED(ret)) {
+            return ConvertBoundColBuffersAfterFetch(stmt, ret, "SQLFetch");
         }
     #endif
-
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return ret;
     });
 }
 
@@ -952,13 +859,13 @@ SQLRETURN SQL_API SQLFetchScroll(
             stmt->wrapped_stmt, FetchOrientation, FetchOffset
         );
 
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     #if UNICODE && !defined(_WIN32)
-        if (SQL_SUCCEEDED(res.fn_result)) {
-            ConvertBoundColBuffersAfterFetch(stmt);
+        if (SQL_SUCCEEDED(ret)) {
+            return ConvertBoundColBuffersAfterFetch(stmt, ret, "SQLFetchScroll");
         }
     #endif
-
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        return ret;
     });
 }
 
@@ -1308,7 +1215,17 @@ SQLRETURN SQL_API SQLParamData(
         }
     #endif
 
-        return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+        const SQLRETURN ret = RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
+    #if UNICODE && !defined(_WIN32)
+        // The SQLParamData that ends an SQLExecute's or SQLExecDirect's data at execution ran the statement.
+        if (stmt->execute_needs_data && ret != SQL_NEED_DATA && ret != SQL_STILL_EXECUTING) {
+            stmt->execute_needs_data = false;
+            if (SQL_SUCCEEDED(ret)) {
+                return RDS_ConvertBoundParamBuffersAfterExecute(stmt, ret, "SQLParamData");
+            }
+        }
+    #endif
+        return ret;
     });
 }
 
@@ -1331,6 +1248,12 @@ SQLRETURN SQL_API SQLParamOptions(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        // Crow is the parameter set size.
+        if (RDS_RefuseMultiRowWithCopies(stmt, SQL_ATTR_PARAMSET_SIZE, Crow, "SQLParamOptions")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLParamOptions>(env->driver_lib_loader, RdsFuncNames::ParamOptions,
             stmt->wrapped_stmt, Crow, FetchOffsetPtr
         );
@@ -1460,11 +1383,22 @@ SQLRETURN SQL_API SQLSetDescRec(
         const DBC* dbc = desc->dbc;
         const ENV* env = dbc->env;
 
+    #if UNICODE && !defined(_WIN32)
+        // Before the descriptor's lock: a statement's lock is taken before its descriptors'.
+        const bool record_copy = RDS_HasRecordCopy(desc, RecNumber);
+    #endif
         const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
+        ClearError(desc);
 
         if (!HasWrappedHandle(desc)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        if (RDS_RefuseWideRecord(desc, RecNumber, SQL_DESC_TYPE, reinterpret_cast<SQLPOINTER>(static_cast<SQLLEN>(Type)),
+            record_copy, "SQLSetDescRec")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetDescRec>(env->driver_lib_loader, RdsFuncNames::SetDescRec,
             desc->wrapped_desc, RecNumber, Type, SubType, Length, Precision, Scale, DataPtr, StringLengthPtr, IndicatorPtr
         );
@@ -1537,9 +1471,19 @@ SQLRETURN SQL_API SQLSetPos(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        // The base driver would read or write the row through the column copies, not the app's buffers.
+        if ((Operation == SQL_UPDATE || Operation == SQL_ADD || Operation == SQL_REFRESH) && RDS_HasOneRowCopies(stmt, true)) {
+            return RDS_WcharCopiesError(stmt, "SQLSetPos", "SQL_UPDATE, SQL_ADD or SQL_REFRESH");
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetPos>(env->driver_lib_loader, RdsFuncNames::SetPos,
             stmt->wrapped_stmt, RowNumber, Operation, LockType
         );
+    #if UNICODE && !defined(_WIN32)
+        // Its own data at execution, if any: the next SQLParamData ends no SQLExecute's or SQLExecDirect's.
+        stmt->execute_needs_data = false;
+    #endif
         return RDS_ProcessLibRes(SQL_HANDLE_STMT, stmt, res);
     });
 }
@@ -1564,6 +1508,11 @@ SQLRETURN SQL_API SQLSetScrollOptions(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        if (RDS_RefuseMultiRowWithCopies(stmt, SQL_ROWSET_SIZE, RowsetSize, "SQLSetScrollOptions")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetScrollOptions>(env->driver_lib_loader, RdsFuncNames::SetScrollOptions,
             stmt->wrapped_stmt, Concurrency, KeysetSize, RowsetSize
         );
@@ -1590,6 +1539,11 @@ SQLRETURN SQL_API SQLSetStmtOption(
         if (!HasWrappedHandle(stmt)) {
             return SQL_INVALID_HANDLE;
         }
+    #if UNICODE && !defined(_WIN32)
+        if (RDS_RefuseMultiRowWithCopies(stmt, Option, Param, "SQLSetStmtOption")) {
+            return SQL_ERROR;
+        }
+    #endif
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtOption>(env->driver_lib_loader, RdsFuncNames::SetStmtOption,
             stmt->wrapped_stmt, Option, Param
         );

@@ -277,16 +277,8 @@ inline std::vector<SQLTCHAR> ConvertUserAppInputToBaseDriver(bool user_4_byte, b
     const std::string utf8 = ConvertUserAppToUTF8(user_4_byte, in, in_length);
     if (driver_4_byte) {
         const std::vector<uint16_t> utf16 = ConvertUTF8ToUTF16(utf8);
-        const size_t utf16_len = utf16.empty() ? 0 : utf16.size() - 1;
-
-        size_t size;
-        if (in_length == SQL_NTS || in_length < 0) {
-            size = utf16_len;
-        } else {
-            size = static_cast<size_t>(in_length) < utf16_len
-                ? static_cast<size_t>(in_length)
-                : utf16_len;
-        }
+        // utf8 holds in_length characters already: a 4-byte app's in_length counts code points, not UTF-16 units.
+        const size_t size = utf16.empty() ? 0 : utf16.size() - 1;
 
         const size_t size_converted = (size * 2) + 2; // Each char expands to 2 SQLTCHAR + null pair
         std::vector<SQLTCHAR> result(size_converted, 0);

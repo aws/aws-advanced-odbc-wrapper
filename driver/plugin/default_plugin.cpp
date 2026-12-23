@@ -16,6 +16,7 @@
 
 #include "../driver.h"
 #include "../odbcapi.h"
+#include "../odbcapi_rds_helper.h"
 #include "../util/connection_string_helper.h"
 #include "../util/logger_wrapper.h"
 #include "../util/odbc_helper.h"
@@ -141,9 +142,25 @@ SQLRETURN DefaultPlugin::Connect(
         if (key == SQL_ATTR_LOGIN_TIMEOUT || key == SQL_ATTR_CONNECTION_TIMEOUT) {
             continue;
         }
-        res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
-            dbc->wrapped_dbc, key, val.first, val.second
-        );
+#if UNICODE
+        // A string value is the app's, as SQLSetConnectAttr got it: the base driver gets its own characters.
+        if (this->odbc_helper_->NeedsConversion() && val.first && OdbcHelper::IsStringConnectAttr(key)
+            && (val.second == SQL_NTS || val.second > 0)) {
+            // The length counts bytes; ConvertInput takes the app's characters.
+            const SQLINTEGER value_chars = val.second > 0
+                ? val.second / static_cast<SQLINTEGER>(this->odbc_helper_->GetTargetByteCount(false, 1))
+                : val.second;
+            const auto value_converted = this->odbc_helper_->ConvertInput(static_cast<SQLTCHAR*>(val.first), value_chars);
+            res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
+                dbc->wrapped_dbc, key, value_converted.tchar_ptr, value_converted.BaseLength(val.second)
+            );
+        } else
+#endif
+        {
+            res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(env->driver_lib_loader, RdsFuncNames::SetConnectAttr,
+                dbc->wrapped_dbc, key, val.first, val.second
+            );
+        }
         if (!SQL_SUCCEEDED(res.fn_result)) {
             LOG(WARNING) << "Error setting connection attribute: " << key;
             has_conn_attr_errors  = true;
@@ -181,9 +198,12 @@ SQLRETURN DefaultPlugin::Execute(
     // Allocate wrapped handle if NULL
     if (!stmt->wrapped_stmt) {
         if (dbc->wrapped_dbc) {
+            // Stored through dbc->base_handles, as SQLCancel reads it without the statement's lock
+            SQLHSTMT wrapped_stmt = SQL_NULL_HSTMT;
             res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLAllocHandle>(env->driver_lib_loader, RdsFuncNames::AllocHandle,
-                SQL_HANDLE_STMT, dbc->wrapped_dbc, &stmt->wrapped_stmt
+                SQL_HANDLE_STMT, dbc->wrapped_dbc, &wrapped_stmt
             );
+            OdbcHelper::SetWrappedStmt(stmt, wrapped_stmt);
             if (!SQL_SUCCEEDED(res.fn_result) || !stmt->wrapped_stmt) {
                 LOG(ERROR) << "Unable to allocate underlying STMT";
                 ClearError(stmt);
@@ -200,6 +220,23 @@ SQLRETURN DefaultPlugin::Execute(
             res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtAttr>(env->driver_lib_loader, RdsFuncNames::SetStmtAttr,
                 stmt->wrapped_stmt, key, val.first, val.second
             );
+        }
+        // and the explicit ARD and APD, through base descriptors on this base connection
+        for (const auto& [attribute, desc] : {
+                 std::pair{SQL_ATTR_APP_ROW_DESC, stmt->explicit_row_desc},
+                 std::pair{SQL_ATTR_APP_PARAM_DESC, stmt->explicit_param_desc},
+             }) {
+            if (desc) {
+                res = OdbcHelper::SetWrappedAppDesc(env->driver_lib_loader, stmt, attribute, desc);
+                if (!SQL_SUCCEEDED(res.fn_result)) {
+                    // Not run on the implicit one: drop the base statement, so the next call tries again
+                    LOG(ERROR) << "Unable to set the statement's explicit descriptor " << attribute;
+                    OdbcHelper::FreeWrappedStmt(env->driver_lib_loader, stmt);
+                    ClearError(stmt);
+                    stmt->err = std::make_unique<ErrInfo>("Unable to set the statement's explicit descriptor", ERR_UNDERLYING_HANDLE_NULL);
+                    return SQL_ERROR;
+                }
+            }
         }
         // Cursor Name
         const std::string cursor_name = stmt->cursor_name;
@@ -226,13 +263,20 @@ SQLRETURN DefaultPlugin::Execute(
 #endif
     }
 
+    // Canceled before reaching the base driver: don't run it. From here a cancel goes to the base driver.
+    if (!stmt->cancel.EnterBaseDriver()) {
+        return RDS_StatementCanceled(stmt);
+    }
+
     if (query.empty()) {
         res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLExecute>(env->driver_lib_loader, RdsFuncNames::Execute,
             stmt->wrapped_stmt
         );
     } else {
-        res = this->odbc_helper_->ExecDirect(&stmt->wrapped_stmt, query);
+        const SQLHSTMT wrapped_stmt = stmt->wrapped_stmt;
+        res = this->odbc_helper_->ExecDirect(&wrapped_stmt, query);
     }
+    stmt->cancel.LeaveBaseDriver();
 
     // Supports checking for transaction changes only if it was a direct execute
     if (SQL_SUCCEEDED(res.fn_result) && !query.empty()) {
