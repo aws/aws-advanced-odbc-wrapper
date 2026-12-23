@@ -76,6 +76,10 @@ protected:
     void UpdateTopologyCache(const std::vector<HostInfo>& hosts);
     std::string ConnForHost(const std::string& new_host) const;
 
+    std::shared_ptr<SQLHDBC> main_hdbc_;
+    std::shared_ptr<SQLHDBC> node_threads_reader_hdbc_;
+    std::shared_ptr<SQLHDBC> node_threads_writer_hdbc_;
+
 private:
     class NodeMonitoringThread;
     std::shared_ptr<TopologyUtil> topology_util_;
@@ -134,9 +138,7 @@ private:
     std::atomic<bool> node_threads_stop_;
 
     // Children Thread Connections & Host Info
-    std::shared_ptr<SQLHDBC> node_threads_writer_hdbc_;
     std::shared_ptr<HostInfo> node_threads_writer_host_info_;
-    std::shared_ptr<SQLHDBC> node_threads_reader_hdbc_;
     std::shared_ptr<std::vector<HostInfo>> node_threads_latest_topology_;
 
     std::mutex node_threads_writer_hdbc_mutex_;
@@ -150,8 +152,7 @@ private:
     std::atomic<bool> is_writer_connection_;
     SQLHENV henv_;
     SQLHDBC hdbc_;
-    std::mutex hdbc_mutex_;
-    std::shared_ptr<SQLHDBC> main_hdbc_;
+    mutable std::mutex hdbc_mutex_;
     std::shared_ptr<HostInfo> main_writer_host_info_;
 
     std::shared_ptr<Dialect> dialect_;
