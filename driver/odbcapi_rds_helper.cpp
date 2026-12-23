@@ -191,6 +191,31 @@ namespace {
         return in_length >= 0 ? std::string(chars, strnlen(chars, static_cast<size_t>(in_length))) : std::string(chars);
     }
 #endif
+
+    // The widest SQLWCHAR, in bytes
+    constexpr size_t STORED_CHAR_BYTES = 4;
+
+    // A copy of a string attribute value: its bytes, zero-padded to whole STORED_CHAR_BYTES characters and followed by
+    // STORED_CHAR_BYTES zero bytes, so it ends inside the copy whatever the width it is read in. Without a length (any
+    // length below 0) the value ends at the first NUL character of char_bytes bytes.
+    std::vector<SQLTCHAR> CopyAttributeString(const SQLTCHAR* in, SQLINTEGER length, size_t char_bytes)
+    {
+        size_t bytes = 0;
+        if (length >= 0) {
+            bytes = static_cast<size_t>(length);
+        } else {
+            const size_t step = char_bytes / sizeof(SQLTCHAR);
+            size_t chars = 0;
+            while (!std::all_of(in + (chars * step), in + ((chars + 1) * step), [](SQLTCHAR part) { return part == 0; })) {
+                chars++;
+            }
+            bytes = chars * char_bytes;
+        }
+        const size_t padded = (((bytes + STORED_CHAR_BYTES - 1) / STORED_CHAR_BYTES) + 1) * STORED_CHAR_BYTES;
+        std::vector<SQLTCHAR> copy(padded / sizeof(SQLTCHAR), 0);
+        std::memcpy(copy.data(), in, bytes);
+        return copy;
+    }
 }  // namespace
 
 SQLRETURN RDS_AllocEnv(
@@ -332,6 +357,58 @@ SQLRETURN RDS_SQLSetEnvAttr(
     }
 
     return ret;
+}
+
+SQLRETURN RDS_SQLGetEnvAttr(
+    SQLHENV        EnvironmentHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     BufferLength,
+    SQLINTEGER *   StringLengthPtr)
+{
+    if (!HasEnvAccess<ENV>(EnvironmentHandle)) {
+        return SQL_INVALID_HANDLE;
+    }
+    ENV* env = static_cast<ENV*>(EnvironmentHandle);
+
+    const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
+    ClearError(env);
+
+    if (env->attr_map.contains(Attribute)) {
+        const std::pair<SQLPOINTER, SQLINTEGER> value_pair = env->attr_map.at(Attribute);
+        // The ODBC environment attributes are SQLUINTEGERs, whatever length they were set with (SQL_IS_INTEGER, say)
+        const bool odbc_attribute = Attribute == SQL_ATTR_CONNECTION_POOLING || Attribute == SQL_ATTR_CP_MATCH
+            || Attribute == SQL_ATTR_ODBC_VERSION || Attribute == SQL_ATTR_OUTPUT_NTS;
+        if (value_pair.second == sizeof(SQLSMALLINT) && !odbc_attribute) {
+            *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLUSMALLINT>(reinterpret_cast<uintptr_t>(value_pair.first));
+        } else if (odbc_attribute || value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
+            *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
+        } else {
+            snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength), "%s", static_cast<char*>(value_pair.first));
+            if (value_pair.second >= BufferLength) {
+                return SQL_SUCCESS_WITH_INFO;
+            }
+        }
+        return SQL_SUCCESS;
+    }
+    // Not set: the ODBC default of an attribute that has one. SQL_ATTR_ODBC_VERSION has none: the app sets it first.
+    switch (Attribute) {
+        // SQL_CP_OFF and SQL_CP_STRICT_MATCH, which are the same value
+        case SQL_ATTR_CONNECTION_POOLING:
+        case SQL_ATTR_CP_MATCH:
+            static_assert(SQL_CP_OFF == SQL_CP_STRICT_MATCH);
+            *(static_cast<SQLUINTEGER*>(ValuePtr)) = SQL_CP_OFF;
+            return SQL_SUCCESS;
+        case SQL_ATTR_OUTPUT_NTS:
+            *(static_cast<SQLUINTEGER*>(ValuePtr)) = SQL_TRUE;
+            return SQL_SUCCESS;
+        case SQL_ATTR_ODBC_VERSION:
+            env->err = std::make_unique<ErrInfo>("SQLGetEnvAttr - SQL_ATTR_ODBC_VERSION is not set on this environment", ERR_FUNCTION_SEQUENCE_ERROR);
+            return SQL_ERROR;
+        default:
+            env->err = std::make_unique<ErrInfo>("SQLGetEnvAttr - Invalid attribute identifier", ERR_INVALID_ATTRIBUTE_OPTION_IDENTIFIER);
+            return SQL_ERROR;
+    }
 }
 
 SQLRETURN RDS_SQLEndTran(
@@ -662,13 +739,48 @@ SQLRETURN RDS_GetConnectAttr(
     else if (dbc->attr_map.contains(Attribute)) {
         ret = SQL_SUCCESS;
         const std::pair<SQLPOINTER, SQLINTEGER> value_pair = dbc->attr_map.at(Attribute);
-        if (value_pair.second == sizeof(SQLSMALLINT)) {
+        // An integer's length is 0, its size or an SQL_IS_* value. The ODBC string attributes are strings whatever their
+        // length, which counts bytes: 2 or 4 is a short string.
+        const bool string_attr = OdbcHelper::IsStringConnectAttr(Attribute);
+        if (!string_attr && value_pair.second == SQL_IS_POINTER) {
+            *(static_cast<SQLPOINTER*>(ValuePtr)) = value_pair.first;
+        } else if (!string_attr && (value_pair.second == sizeof(SQLSMALLINT) || value_pair.second == SQL_IS_SMALLINT
+            || value_pair.second == SQL_IS_USMALLINT)) {
             *(static_cast<SQLUSMALLINT*>(ValuePtr)) = static_cast<SQLSMALLINT>(reinterpret_cast<intptr_t>(value_pair.first));
-        } else if (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0) {
+        } else if (!string_attr && (value_pair.second == sizeof(SQLUINTEGER) || value_pair.second == 0
+            || value_pair.second == SQL_IS_UINTEGER || value_pair.second == SQL_IS_INTEGER)) {
             *(static_cast<SQLUINTEGER*>(ValuePtr)) = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(value_pair.first));
         } else {
-            snprintf(static_cast<char*>(ValuePtr), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", static_cast<const char*>(value_pair.first));
-            if (value_pair.second >= BufferLength) {
+            // The stored copy and its length in bytes, written in the app's characters. BufferLength and
+            // *StringLengthPtr count bytes too.
+#ifdef UNICODE
+            const bool user_4_byte = env->use_4_bytes_user_app.load();
+            const auto char_bytes = static_cast<SQLINTEGER>((user_4_byte ? 2 : 1) * sizeof(SQLTCHAR));
+#else
+            const auto char_bytes = static_cast<SQLINTEGER>(sizeof(SQLTCHAR));
+#endif
+            // The room in whole characters of the app, the terminator's included
+            const size_t buffer_chars = ValuePtr && BufferLength > 0 ? static_cast<size_t>(BufferLength / char_bytes) : 0;
+            const SQLINTEGER value_chars = value_pair.second < 0 ? SQL_NTS : value_pair.second / char_bytes;
+#ifdef UNICODE
+            const std::string value = ConvertUserAppToUTF8(user_4_byte, static_cast<SQLTCHAR*>(value_pair.first), value_chars);
+            const size_t full_chars = CopyUTF8ToAppChars(value, ValuePtr, buffer_chars, user_4_byte);
+#else
+            const std::string value = AnsiAppText(static_cast<const SQLTCHAR*>(value_pair.first), value_chars);
+            const size_t full_chars = value.size();
+            if (buffer_chars > 0) {
+                const size_t copied = std::min(full_chars, buffer_chars - 1);
+                std::copy_n(value.begin(), copied, static_cast<char*>(ValuePtr));
+                static_cast<char*>(ValuePtr)[copied] = '\0';
+            }
+#endif
+            if (StringLengthPtr) {
+                *StringLengthPtr = static_cast<SQLINTEGER>(full_chars) * char_bytes;
+            }
+            if (ValuePtr && full_chars >= buffer_chars) {
+                const std::string message = "SQLGetConnectAttr - The value was truncated: the buffer needs "
+                    + std::to_string((full_chars + 1) * static_cast<size_t>(char_bytes)) + " bytes";
+                dbc->err = std::make_unique<ErrInfo>(message.c_str(), WARN_STRING_DATA_RIGHT_TRUNCATED);
                 ret = SQL_SUCCESS_WITH_INFO;
             }
         }
@@ -714,7 +826,33 @@ SQLRETURN RDS_SQLSetConnectAttr(
             ret = RDS_ProcessLibRes(SQL_HANDLE_DBC, dbc, res);
         }
     }
-    dbc->attr_map.insert_or_assign(Attribute, std::make_pair(ValuePtr, StringLength));
+    // A value the base driver refused changes nothing: it is neither tracked nor applied at the next connect.
+    if (!SQL_SUCCEEDED(ret)) {
+        return ret;
+    }
+    // A string value is kept as a copy: the app's buffer needn't outlive this call, and the value is read back by
+    // SQLGetConnectAttr before a connect and applied to the base driver at each connect. Not in the Unicode driver for
+    // SQL_NTS before a connect: the app's character width is known only from a connect, and unixODBC passes the value
+    // it saved then as 1-byte text, in a buffer it keeps until the handle is freed.
+#ifdef UNICODE
+    const bool copy_value = StringLength >= 0 || dbc->wrapped_dbc != SQL_NULL_HDBC;
+#else
+    const bool copy_value = true;
+#endif
+    SQLPOINTER stored_value = ValuePtr;
+    if (ValuePtr && OdbcHelper::IsStringConnectAttr(Attribute) && copy_value) {
+#ifdef UNICODE
+        const size_t char_bytes = (env->use_4_bytes_user_app.load() ? 2 : 1) * sizeof(SQLTCHAR);
+#else
+        const size_t char_bytes = sizeof(SQLTCHAR);
+#endif
+        std::vector<SQLTCHAR>& copy = dbc->attr_strings[Attribute];
+        copy = CopyAttributeString(static_cast<const SQLTCHAR*>(ValuePtr), StringLength, char_bytes);
+        stored_value = copy.data();
+    } else {
+        dbc->attr_strings.erase(Attribute);
+    }
+    dbc->attr_map.insert_or_assign(Attribute, std::make_pair(stored_value, StringLength));
 
     if (SQL_ATTR_AUTOCOMMIT == Attribute) {
         const bool was_auto_commit = dbc->auto_commit;
@@ -980,9 +1118,13 @@ SQLRETURN RDS_SQLConnect(
 
     // Connection is already established
     if (CONN_NOT_CONNECTED != dbc->conn_status) {
-        // TODO - Error info
+        dbc->err = std::make_unique<ErrInfo>("SQLConnect - The connection handle is already connected", ERR_CONNECTION_NAME_IN_USE);
         return SQL_ERROR;
     }
+
+    // A reused handle starts from this call's arguments: keys an earlier connect parsed, or plugins added (a failover
+    // host, a Secrets Manager user name), don't carry over. SQLSetConnectAttr values are kept in attr_map.
+    dbc->conn_attr.clear();
 
 #ifdef UNICODE
     bool use_4_bytes_user_app = dbc->env->use_4_bytes_user_app.load();
@@ -1185,10 +1327,14 @@ SQLRETURN RDS_SQLDriverConnect(
 
     // Connection is already established
     if (CONN_NOT_CONNECTED != dbc->conn_status) {
-        // TODO - Error info
         LOG(ERROR) << "Connection handle is already has an existing connection";
+        dbc->err = std::make_unique<ErrInfo>("SQLDriverConnect - The connection handle is already connected", ERR_CONNECTION_NAME_IN_USE);
         return SQL_ERROR;
     }
+
+    // A reused handle starts from this call's arguments: keys an earlier connect parsed, or plugins added (a failover
+    // host, a Secrets Manager user name), don't carry over. SQLSetConnectAttr values are kept in attr_map.
+    dbc->conn_attr.clear();
 
     // Parse connection string, load input DSN followed by Base DSN
     // Whether the connection string that was finally parsed is well formed
@@ -1670,7 +1816,9 @@ SQLRETURN RDS_SQLGetDiagField(
             {
                 env = static_cast<ENV*>(Handle);
                 const std::lock_guard<std::recursive_mutex> lock_guard(env->lock);
-                if (env->wrapped_env) {
+                // The wrapper's own record first, as in RDS_SQLGetDiagRec: it replaces the base driver's.
+                const bool wrapper_record = env->err && !env->err->sqlstate.empty();
+                if (env->wrapped_env && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = RDS_GetOdbcHelper(nullptr, env);
                     if (odbc_helper && odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1707,7 +1855,8 @@ SQLRETURN RDS_SQLGetDiagField(
                 dbc = static_cast<DBC*>(Handle);
                 env = dbc->env;
                 const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
-                if (dbc->wrapped_dbc) {
+                const bool wrapper_record = dbc->err && !dbc->err->sqlstate.empty();
+                if (dbc->wrapped_dbc && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                     if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1745,7 +1894,8 @@ SQLRETURN RDS_SQLGetDiagField(
                 dbc = stmt->dbc;
                 env = dbc->env;
                 const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
-                if (stmt->wrapped_stmt) {
+                const bool wrapper_record = stmt->err && !stmt->err->sqlstate.empty();
+                if (stmt->wrapped_stmt && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                     if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1785,7 +1935,8 @@ SQLRETURN RDS_SQLGetDiagField(
 
                 const std::lock_guard<std::recursive_mutex> lock_guard(desc->lock);
 
-                if (desc->wrapped_desc) {
+                const bool wrapper_record = desc->err && !desc->err->sqlstate.empty();
+                if (desc->wrapped_desc && !wrapper_record) {
 #if UNICODE
                     const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
                     if (odbc_helper->NeedsConversion() && DiagInfoPtr && BufferLength > 0
@@ -1832,9 +1983,17 @@ SQLRETURN RDS_SQLGetDiagField(
                 case SQL_DIAG_DYNAMIC_FUNCTION_CODE:
                 case SQL_DIAG_ROW_COUNT:
                 {
-                    // If we're calling these at this point
-                    //  we are not connected to an underlying driver
-                    ret = SQL_ERROR;
+                    // Defined for statement handles only. The call that posted the wrapper's record completed no
+                    // statement: no rows, and an unknown statement.
+                    if (HandleType != SQL_HANDLE_STMT) {
+                        ret = SQL_ERROR;
+                    } else if (DiagIdentifier == SQL_DIAG_DYNAMIC_FUNCTION) {
+                        char_value = "";
+                    } else if (DiagIdentifier == SQL_DIAG_DYNAMIC_FUNCTION_CODE) {
+                        *(static_cast<SQLINTEGER*>(DiagInfoPtr)) = SQL_DIAG_UNKNOWN_STATEMENT;
+                    } else {
+                        *(static_cast<SQLLEN*>(DiagInfoPtr)) = 0;
+                    }
                     break;
                 }
                 case SQL_DIAG_NUMBER:
@@ -1867,7 +2026,7 @@ SQLRETURN RDS_SQLGetDiagField(
                     if (RecNumber <= 0) {
                         ret = SQL_ERROR;
                     } else {
-                        *(static_cast<SQLLEN*>(DiagInfoPtr)) = SQL_ROW_NUMBER_UNKNOWN;
+                        *(static_cast<SQLINTEGER*>(DiagInfoPtr)) = SQL_COLUMN_NUMBER_UNKNOWN;
                     }
                     break;
                 }
@@ -1944,23 +2103,31 @@ SQLRETURN RDS_SQLGetDiagField(
                 // A string field needs a BufferLength of 0 or more; nothing is written.
                 ret = SQL_ERROR;
             } else if (char_value) {
+                // BufferLength and *StringLengthPtr count bytes of the app's characters, as RDS_SQLGetDiagRec writes.
+#ifdef UNICODE
+                const bool user_4_byte = env->use_4_bytes_user_app.load();
+                const size_t char_bytes = (user_4_byte ? 2 : 1) * sizeof(SQLTCHAR);
+#else
+                const size_t char_bytes = sizeof(SQLTCHAR);
+#endif
+                // The room in whole characters of the app, the terminator's included
+                const size_t capacity = DiagInfoPtr ? static_cast<size_t>(BufferLength) / char_bytes : 0;
+#ifdef UNICODE
+                len = CopyUTF8ToAppChars(std::string(*char_value), DiagInfoPtr, capacity, user_4_byte);
+#else
                 len = char_value->size();
-                if (DiagInfoPtr) {
-                    const size_t capacity = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
-                    if (capacity > 0) {
-                        const size_t copy_len = std::min(len, capacity - 1);
-                        auto* const out_buf = static_cast<char*>(DiagInfoPtr);
-                        std::copy_n(char_value->begin(), copy_len, out_buf);
-                        out_buf[copy_len] = '\0';
-                    }
-                    if (len >= BufferLength) {
-                        ret = SQL_SUCCESS_WITH_INFO;
-                    }
-                } else {
+                if (capacity > 0) {
+                    const size_t copy_len = std::min(len, capacity - 1);
+                    auto* const out_buf = static_cast<char*>(DiagInfoPtr);
+                    std::copy_n(char_value->begin(), copy_len, out_buf);
+                    out_buf[copy_len] = '\0';
+                }
+#endif
+                if (len >= capacity) {
                     ret = SQL_SUCCESS_WITH_INFO;
                 }
                 if (StringLengthPtr) {
-                    *StringLengthPtr = static_cast<SQLSMALLINT>(len * sizeof(SQLTCHAR));
+                    *StringLengthPtr = static_cast<SQLSMALLINT>(len * char_bytes);
                 }
             }
         }
