@@ -101,14 +101,14 @@ namespace {
     };
 
     // psqlODBC reads SERVERNAME as SERVER and the later one in its connection string wins; the wrapper writes the keys
-    // in sorted order, so SERVERNAME would win. The token is signed for SERVER, so a DSQL connect keeps one host: the
-    // SERVERNAME value when there is no SERVER, and nothing of SERVERNAME otherwise. The parsers upper-case every key,
-    // and a DSN's Servername is read as SERVER (OdbcDsnHelper::LoadAll), so SERVERNAME comes only from the connection
-    // string or BASE_CONN.
+    // in sorted order, so SERVERNAME wins. The token is signed for SERVER, so a DSQL connect moves SERVERNAME there. As
+    // USERNAME does with UID, it replaces SERVER, which may come from the DSN: connection string keywords take
+    // precedence. The parsers upper-case every key, and a DSN's Servername is read as SERVER (OdbcDsnHelper::LoadAll),
+    // so SERVERNAME comes only from the connection string or BASE_CONN.
     void FoldServername(std::map<std::string, std::string>& conn_attr)
     {
         if (const auto it = conn_attr.find(ALIAS_KEY_SERVER_1); it != conn_attr.end()) {
-            conn_attr.try_emplace(KEY_SERVER, std::move(it->second));
+            conn_attr.insert_or_assign(KEY_SERVER, std::move(it->second));
             conn_attr.erase(it);
         }
     }

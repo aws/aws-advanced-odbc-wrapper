@@ -339,8 +339,11 @@ std::shared_ptr<Dialect> PluginService::InitDialect(const std::map<std::string, 
         }
 
         // Aurora DSQL has no topology. Detect it, from the endpoint or the auth type, before the psqlODBC
-        // driver-name default (Aurora PostgreSQL) starts a topology monitor.
-        if (RdsUtils::IsDsqlDns(host)
+        // driver-name default (Aurora PostgreSQL) starts a topology monitor. The endpoint is the host psqlODBC connects
+        // to: SERVERNAME when it's set, since it comes after SERVER in the connection string.
+        const char* dsql_host_key = conn_info.contains(ALIAS_KEY_SERVER_1) ? ALIAS_KEY_SERVER_1 : KEY_SERVER;
+        const std::string dsql_host = MapUtils::GetStringValue(conn_info, dsql_host_key, "");
+        if (RdsUtils::IsDsqlDns(dsql_host)
             || AuthProvider::AuthTypeFromString(MapUtils::GetStringValue(conn_info, KEY_AUTH_TYPE, "")) == AuthType::DSQL)
         {
             dialect = DatabaseDialectType::AURORA_DSQL;

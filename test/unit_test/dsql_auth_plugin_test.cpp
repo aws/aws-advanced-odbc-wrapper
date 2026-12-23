@@ -311,11 +311,12 @@ TEST_F(DsqlAuthPluginTest, Defaults_ServernameOnly_BecomesServer) {
     EXPECT_FALSE(conn_attr.contains("SERVERNAME"));
 }
 
-TEST_F(DsqlAuthPluginTest, Defaults_ServerAndServername_ServernameErased) {
-    std::map<std::string, std::string> conn_attr = {{"SERVER", "a.dsql.us-east-1.on.aws"},
-                                                    {"SERVERNAME", "b.example.com"}};
+// The connection string's SERVERNAME replaces a SERVER from the DSN, as USERNAME replaces UID.
+TEST_F(DsqlAuthPluginTest, Defaults_ServerAndServername_ServernameWins) {
+    std::map<std::string, std::string> conn_attr = {{"SERVER", "a.example.com"},
+                                                    {"SERVERNAME", "b.dsql.us-east-1.on.aws"}};
     DsqlAuthPlugin::ApplyConnectionDefaults(conn_attr);
-    EXPECT_EQ("a.dsql.us-east-1.on.aws", conn_attr.at(KEY_SERVER));
+    EXPECT_EQ("b.dsql.us-east-1.on.aws", conn_attr.at(KEY_SERVER));
     EXPECT_FALSE(conn_attr.contains("SERVERNAME"));
 }
 
