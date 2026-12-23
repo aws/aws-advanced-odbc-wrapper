@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "../dialect/dialect.h"
+#include "../dialect/dialect_aurora_dsql.h"
 #include "../dialect/dialect_aurora_mysql.h"
 #include "../dialect/dialect_aurora_postgres.h"
 #include "../driver.h"
@@ -27,6 +28,7 @@
 #include "../host_selector/highest_weight_host_selector.h"
 #include "../host_selector/random_host_selector.h"
 #include "../host_selector/round_robin_host_selector.h"
+#include "auth_provider.h"
 #include "map_utils.h"
 #include "number_utils.h"
 #include "plugin_chain_builder.h"
@@ -335,6 +337,14 @@ std::shared_ptr<Dialect> PluginService::InitDialect(const std::map<std::string, 
         if (RdsUtils::IsLimitlessDbShardGroupDns(host)) {
             dialect = DatabaseDialectType::AURORA_POSTGRESQL_LIMITLESS;
         }
+
+        // Aurora DSQL has no topology. Detect it, from the endpoint or the auth type, before the psqlODBC
+        // driver-name default (Aurora PostgreSQL) starts a topology monitor.
+        if (RdsUtils::IsDsqlDns(host)
+            || AuthProvider::AuthTypeFromString(MapUtils::GetStringValue(conn_info, KEY_AUTH_TYPE, "")) == AuthType::DSQL)
+        {
+            dialect = DatabaseDialectType::AURORA_DSQL;
+        }
     }
 
     switch (dialect) {
@@ -348,12 +358,19 @@ std::shared_ptr<Dialect> PluginService::InitDialect(const std::map<std::string, 
             return std::make_shared<DialectMultiAzClusterPostgres>();
         case DatabaseDialectType::MULTI_AZ_MYSQL:
             return std::make_shared<DialectMultiAzClusterMySql>();
+        case DatabaseDialectType::AURORA_DSQL:
+            return std::make_shared<DialectAuroraDsql>();
         default:
             return std::make_shared<Dialect>();
     }
 }
 
 void PluginService::UpdateDialect(DBC* dbc) {
+    // Dialects without a topology query, such as the base dialect, have nothing to discover.
+    if (this->dialect_->GetTopologyQuery().empty()) {
+        return;
+    }
+
     const DatabaseDialectType update_candidate = this->dialect_->GetUpdateCandidate();
     std::shared_ptr<Dialect> new_dialect;
     switch (update_candidate) {
