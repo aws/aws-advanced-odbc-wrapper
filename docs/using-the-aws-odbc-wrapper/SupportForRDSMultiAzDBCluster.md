@@ -69,8 +69,16 @@ The wrapper accepts a `DATABASE_DIALECT` parameter in the DSN or connection stri
 | `MULTI_AZ_POSTGRESQL`         | RDS Multi-AZ DB Cluster (PostgreSQL)    |
 | `MULTI_AZ_MYSQL`              | RDS Multi-AZ DB Cluster (MySQL)         |
 | `AURORA_DSQL`                 | Aurora DSQL                             |
+| `AURORA_DB_CLUSTER_GROUP_POSTGRESQL` | Aurora DB cluster group routing endpoint (PostgreSQL) |
+| `AURORA_DB_CLUSTER_GROUP_MYSQL` | Aurora DB cluster group routing endpoint (MySQL) |
 
 When `DATABASE_DIALECT` is omitted, the wrapper attempts to detect the dialect automatically as described in [General Usage](#general-usage).
+
+### Aurora DB Cluster Group Routing Endpoints
+
+An Aurora DB cluster group routing endpoint (`.rw-` or `.ro-` under `.db-cluster-group.`) forwards each statement to a member cluster of the group, so it has no instance topology to report. When `SERVER` is a routing endpoint, the wrapper selects `AURORA_DB_CLUSTER_GROUP_POSTGRESQL` or `AURORA_DB_CLUSTER_GROUP_MYSQL` from the host name and the base driver (psqlODBC or MySQL Connector/ODBC), and never queries the server for topology or to detect the dialect, so no topology monitor starts. These dialects keep the engine's default port, error classification and read-only statements.
+
+Set `DATABASE_DIALECT` to one of these values when `SERVER` is a custom DNS name for a routing endpoint: the wrapper would otherwise select the Aurora dialect from the base driver and start a topology monitor. Set it as well when the base driver's name identifies neither engine, for example with MariaDB Connector/ODBC: the wrapper then uses its generic dialect, which doesn't query for topology either but has no default port or error classification. Plugins that need a cluster topology, such as failover and read/write splitting, have no other hosts to switch to on a routing endpoint.
 
 ## How Detection and Switchover Work
 

@@ -23,6 +23,7 @@
 #include "../../driver/dialect/dialect.h"
 #include "../../driver/driver.h"
 #include "../../driver/host_info.h"
+#include "../../driver/host_list_providers/rds_host_list_provider.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
@@ -30,6 +31,9 @@
 namespace {
     const std::string DSQL_HOST = "abcdefghijklmnopqrstuvwxyz.dsql.us-east-1.on.aws";
     const std::string PSQLODBC_PATH = "/usr/lib/x86_64-linux-gnu/odbc/psqlodbcw.so";
+    const std::string MYSQL_ODBC_PATH = "/usr/lib/x86_64-linux-gnu/odbc/libmyodbc9w.so";
+    const std::string CLUSTER_GROUP_WRITER = "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+    const std::string CLUSTER_GROUP_READER = "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
 
     // Records every base-driver function the wrapper looks up, and returns nullptr so nothing is called.
     class RecordingRdsLibLoader : public RdsLibLoader {
@@ -271,3 +275,99 @@ TEST_F(PluginServiceTest, UpdateDialect_AuroraPostgres_RunsTopologyQuery) {
     EXPECT_FALSE(lib_loader->requested_functions.empty());
     dbc.wrapped_dbc = SQL_NULL_HDBC;
 }
+
+TEST_F(PluginServiceTest, InitDialect_MySqlAuroraHost_Unchanged) {
+    EXPECT_EQ(DatabaseDialectType::AURORA_MYSQL, PluginService::InitDialect({
+        {KEY_SERVER, "database-test-name.cluster-XYZ.us-east-2.rds.amazonaws.com"},
+        {KEY_DRIVER, MYSQL_ODBC_PATH}})->GetDialectType());
+    EXPECT_EQ(DatabaseDialectType::AURORA_MYSQL, PluginService::InitDialect({
+        {KEY_SERVER, "database-test-name.cluster-ro-XYZ.us-east-2.rds.amazonaws.com"},
+        {KEY_DRIVER, MYSQL_ODBC_PATH}})->GetDialectType());
+}
+
+// DATABASE_DIALECT selects a routing endpoint dialect for a custom DNS name, whatever the driver name says, and an
+// explicit dialect still wins over a routing endpoint host.
+TEST_F(PluginServiceTest, InitDialect_DatabaseDialect_ClusterGroup) {
+    EXPECT_EQ(DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_POSTGRESQL, PluginService::InitDialect({
+        {KEY_SERVER, "db.internal.example.com"},
+        {KEY_DATABASE_DIALECT, "aurora_db_cluster_group_postgresql"}})->GetDialectType());
+    EXPECT_EQ(DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL, PluginService::InitDialect({
+        {KEY_SERVER, "db.internal.example.com"},
+        {KEY_DRIVER, PSQLODBC_PATH},
+        {KEY_DATABASE_DIALECT, VALUE_DB_DIALECT_AURORA_DB_CLUSTER_GROUP_MYSQL}})->GetDialectType());
+    EXPECT_EQ(DatabaseDialectType::AURORA_POSTGRESQL, PluginService::InitDialect({
+        {KEY_SERVER, CLUSTER_GROUP_WRITER},
+        {KEY_DRIVER, PSQLODBC_PATH},
+        {KEY_DATABASE_DIALECT, VALUE_DB_DIALECT_AURORA_POSTGRESQL}})->GetDialectType());
+}
+
+// Without an engine from the driver name, a routing endpoint keeps the base dialect, which has no topology either.
+TEST_F(PluginServiceTest, InitDialect_ClusterGroupUnknownDriver_BaseDialect) {
+    for (const std::string& host : {CLUSTER_GROUP_WRITER, CLUSTER_GROUP_READER}) {
+        EXPECT_EQ(DatabaseDialectType::UNKNOWN_DIALECT, PluginService::InitDialect({
+            {KEY_SERVER, host}, {KEY_DRIVER, "C:\\Program Files\\MariaDB\\MariaDB ODBC Driver 64-bit\\maodbc.dll"}})->GetDialectType()) << host;
+        EXPECT_EQ(DatabaseDialectType::UNKNOWN_DIALECT, PluginService::InitDialect({{KEY_SERVER, host}})->GetDialectType()) << host;
+    }
+}
+
+namespace {
+    struct ClusterGroupCase {
+        std::string host;
+        std::string driver;
+        DatabaseDialectType expected;
+    };
+
+    std::string ClusterGroupCaseName(const testing::TestParamInfo<ClusterGroupCase>& info) {
+        const std::string role = info.param.host == CLUSTER_GROUP_WRITER ? "Writer" : "Reader";
+        const std::string engine = info.param.expected == DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL ? "MySql" : "Postgres";
+        return role + engine;
+    }
+}  // namespace
+
+class PluginServiceClusterGroupTest : public testing::TestWithParam<ClusterGroupCase> {};
+
+// A routing endpoint, rw- or ro-, gets the routing endpoint dialect of the engine the driver name identifies.
+TEST_P(PluginServiceClusterGroupTest, InitDialect_RoutingEndpoint) {
+    const ClusterGroupCase& param = GetParam();
+    EXPECT_EQ(param.expected, PluginService::InitDialect({
+        {KEY_SERVER, param.host}, {KEY_DRIVER, param.driver}})->GetDialectType());
+}
+
+// On a routing endpoint, the host list provider is the plain one, without a topology monitor, and UpdateDialect
+// runs no detection or topology query, so the base driver is never asked for a function.
+TEST_P(PluginServiceClusterGroupTest, RoutingEndpoint_NoTopologyMonitorOrQueries) {
+    const ClusterGroupCase& param = GetParam();
+    const auto lib_loader = std::make_shared<RecordingRdsLibLoader>();
+    PluginService service(lib_loader, nullptr, {
+        {KEY_SERVER, param.host},
+        {KEY_DRIVER, param.driver},
+        {KEY_CLUSTER_ID, "plugin-service-cluster-group-test"},
+        // A topology monitor, if one were created, starts no thread.
+        {KEY_RDS_TEST_CONN, VALUE_BOOL_TRUE},
+    }, "");
+    EXPECT_EQ(param.expected, service.GetDialect()->GetDialectType());
+
+    service.InitHostListProvider();
+    EXPECT_NE(nullptr, service.GetHostListProvider());
+    EXPECT_EQ(nullptr, std::dynamic_pointer_cast<RdsHostListProvider>(service.GetHostListProvider()));
+
+    DBC dbc;
+    // Any non-null handle, so a query would get as far as allocating a statement.
+    dbc.wrapped_dbc = reinterpret_cast<SQLHDBC>(&dbc);
+    service.UpdateDialect(&dbc);
+    dbc.wrapped_dbc = SQL_NULL_HDBC;
+
+    EXPECT_EQ(param.expected, service.GetDialect()->GetDialectType());
+    EXPECT_TRUE(lib_loader->requested_functions.empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(RoutingEndpoints, PluginServiceClusterGroupTest, testing::Values(
+    ClusterGroupCase{.host = CLUSTER_GROUP_WRITER, .driver = PSQLODBC_PATH,
+                     .expected = DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_POSTGRESQL},
+    ClusterGroupCase{.host = CLUSTER_GROUP_READER, .driver = PSQLODBC_PATH,
+                     .expected = DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_POSTGRESQL},
+    ClusterGroupCase{.host = CLUSTER_GROUP_WRITER, .driver = MYSQL_ODBC_PATH,
+                     .expected = DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL},
+    ClusterGroupCase{.host = CLUSTER_GROUP_READER, .driver = MYSQL_ODBC_PATH,
+                     .expected = DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL}),
+    ClusterGroupCaseName);
