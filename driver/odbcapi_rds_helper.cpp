@@ -26,6 +26,7 @@
 #include "plugin/aurora_initial_connection_strategy/aurora_initial_connection_strategy_plugin.h"
 #include "plugin/base_plugin.h"
 #include "plugin/blue_green/blue_green_plugin.h"
+#include "plugin/connection_lifetime/connection_lifetime_plugin.h"
 #include "plugin/custom_endpoint/custom_endpoint_plugin.h"
 #include "plugin/default_plugin.h"
 #include "plugin/dsql/dsql_auth_plugin.h"
@@ -683,6 +684,15 @@ SQLRETURN RDS_GetConnectAttr(
     }
 
     SQLRETURN ret = SQL_ERROR;
+
+    // The driver closed the base connection (CONNECTION_LIFETIME_ACTION=CLOSE) and the application has not
+    // disconnected yet: the connection is dead, so a driver manager's pool discards it instead of handing it out.
+    if (Attribute == SQL_ATTR_CONNECTION_DEAD && !dbc->wrapped_dbc && dbc->conn_status == CONN_DOWN) {
+        if (ValuePtr) {
+            *static_cast<SQLUINTEGER*>(ValuePtr) = SQL_CD_TRUE;
+        }
+        return SQL_SUCCESS;
+    }
 
     // If already connected, query value from underlying DBC
     if (dbc->wrapped_dbc) {
@@ -3248,6 +3258,17 @@ SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str,
                 && dbc->conn_attr.at(KEY_ENABLE_FAILOVER) == VALUE_BOOL_TRUE)
             {
                 plugin_head = std::make_shared<FailoverPlugin>(dbc, plugin_head);
+            }
+
+            // Connection Lifetime, right after failover. Outside failover, so the lifetime plugin's own errors never
+            // start a failover, and failover's new connection (it connects from the head of the chain) restarts the
+            // lifetime. Inside read/write splitting, so the connection checked is the one splitting picked for the
+            // statement. A replacement connection also connects from the head, through authentication and connect
+            // routing.
+            if (dbc->conn_attr.contains(KEY_ENABLE_CONNECTION_LIFETIME)
+                && dbc->conn_attr.at(KEY_ENABLE_CONNECTION_LIFETIME) == VALUE_BOOL_TRUE)
+            {
+                plugin_head = std::make_shared<ConnectionLifetimePlugin>(dbc, plugin_head);
             }
 
             // Aurora Initial Connection Strategy

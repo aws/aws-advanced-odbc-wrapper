@@ -799,6 +799,12 @@ SQLRETURN SQL_API SQLDisconnect(
         }
 
         if (!HasWrappedHandle(dbc)) {
+            // The driver already closed the base connection (CONNECTION_LIFETIME_ACTION=CLOSE): only the
+            // application's side is left to close
+            if (dbc->conn_status == CONN_DOWN) {
+                dbc->conn_status = CONN_NOT_CONNECTED;
+                return SQL_SUCCESS;
+            }
             return SQL_INVALID_HANDLE;
         }
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(env->driver_lib_loader, RdsFuncNames::Disconnect,
