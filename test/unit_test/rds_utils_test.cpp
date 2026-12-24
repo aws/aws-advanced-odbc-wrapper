@@ -258,3 +258,22 @@ TEST_F(RdsUtilsTest, DataGroupDns) {
     EXPECT_TRUE(RdsUtils::IsDataGroupWriterDns("DATABASE-TEST-NAME.XYZ.DATA-GROUP.US-EAST-2.RDS.AMAZONAWS.COM"));
     EXPECT_TRUE(RdsUtils::IsDataGroupReaderDns("DATABASE-TEST-NAME.RO-XYZ.DATA-GROUP.US-EAST-2.RDS.AMAZONAWS.COM"));
 }
+
+TEST_F(RdsUtilsTest, GroupReaderEndpointsParseLikeWriters) {
+    EXPECT_EQ("?.XYZ.db-cluster-group.us-east-2.rds.amazonaws.com", RdsUtils::GetRdsInstanceHostPattern(US_EAST_REGION_CLUSTER_GROUP_READER));
+    EXPECT_EQ("?.XYZ.data-group.us-east-2.rds.amazonaws.com", RdsUtils::GetRdsInstanceHostPattern(US_EAST_REGION_DATA_GROUP_READER));
+    EXPECT_EQ(std::string(), RdsUtils::GetRdsInstanceId(US_EAST_REGION_CLUSTER_GROUP_READER));
+    EXPECT_EQ(std::string(), RdsUtils::GetRdsClusterHostUrl(US_EAST_REGION_CLUSTER_GROUP_READER));
+    EXPECT_EQ(std::string(), RdsUtils::GetRdsClusterHostUrl(US_EAST_REGION_DATA_GROUP_READER));
+}
+
+TEST_F(RdsUtilsTest, GroupEndpointsAreNotOtherEndpointTypes) {
+    for (const std::string& host : {US_EAST_REGION_CLUSTER_GROUP_WRITER, US_EAST_REGION_CLUSTER_GROUP_READER,
+                                    US_EAST_REGION_DATA_GROUP_WRITER, US_EAST_REGION_DATA_GROUP_READER}) {
+        SCOPED_TRACE(host);
+        EXPECT_FALSE(RdsUtils::IsRdsProxyDns(host));
+        EXPECT_FALSE(RdsUtils::IsRdsCustomClusterDns(host));
+        EXPECT_FALSE(RdsUtils::IsLimitlessDbShardGroupDns(host));
+        EXPECT_FALSE(RdsUtils::IsDsqlDns(host));
+    }
+}
