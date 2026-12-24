@@ -61,16 +61,16 @@ DRIVER={AWS Advanced ODBC Wrapper Ansi};SERVER=cluster-writer-endpoint;PORT=3306
 
 The wrapper accepts a `DATABASE_DIALECT` parameter in the DSN or connection string to override auto-detection. Supported values:
 
-| `DATABASE_DIALECT` Value      | Deployment                              |
-|-------------------------------|-----------------------------------------|
-| `AURORA_POSTGRESQL`           | Aurora PostgreSQL                       |
-| `AURORA_POSTGRESQL_LIMITLESS` | Aurora PostgreSQL Limitless             |
-| `AURORA_MYSQL`                | Aurora MySQL                            |
-| `MULTI_AZ_POSTGRESQL`         | RDS Multi-AZ DB Cluster (PostgreSQL)    |
-| `MULTI_AZ_MYSQL`              | RDS Multi-AZ DB Cluster (MySQL)         |
-| `AURORA_DSQL`                 | Aurora DSQL                             |
+| `DATABASE_DIALECT` Value             | Deployment                                            |
+|--------------------------------------|-------------------------------------------------------|
+| `AURORA_POSTGRESQL`                  | Aurora PostgreSQL                                     |
+| `AURORA_POSTGRESQL_LIMITLESS`        | Aurora PostgreSQL Limitless                           |
+| `AURORA_MYSQL`                       | Aurora MySQL                                          |
+| `MULTI_AZ_POSTGRESQL`                | RDS Multi-AZ DB Cluster (PostgreSQL)                  |
+| `MULTI_AZ_MYSQL`                     | RDS Multi-AZ DB Cluster (MySQL)                       |
+| `AURORA_DSQL`                        | Aurora DSQL                                           |
 | `AURORA_DB_CLUSTER_GROUP_POSTGRESQL` | Aurora DB cluster group routing endpoint (PostgreSQL) |
-| `AURORA_DB_CLUSTER_GROUP_MYSQL` | Aurora DB cluster group routing endpoint (MySQL) |
+| `AURORA_DB_CLUSTER_GROUP_MYSQL`      | Aurora DB cluster group routing endpoint (MySQL)      |
 
 When `DATABASE_DIALECT` is omitted, the wrapper attempts to detect the dialect automatically as described in [General Usage](#general-usage).
 
