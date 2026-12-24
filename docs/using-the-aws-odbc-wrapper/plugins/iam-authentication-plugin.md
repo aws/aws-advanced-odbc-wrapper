@@ -49,6 +49,14 @@ To enable AWS IAM authentication, the following steps should be completed first 
 > [!NOTE]\
 > `AWS_PROFILE` resolves credentials through the AWS SDK's default provider chain for the named profile, supporting profiles backed by static access keys (`~/.aws/credentials`), AWS IAM Identity Center (SSO), assume-role (`source_profile`/`role_arn`), and `credential_process` (`~/.aws/config`). When `AWS_PROFILE` is not set, the default AWS credential provider chain is used, which still honors the `AWS_PROFILE` environment variable.
 
+### Aurora Data Groups and DB Cluster Groups
+
+> [!NOTE]\
+> The plugin parses the region from an [Aurora data group endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-endpoints.html) in `SERVER`, as it does from other Aurora endpoints, so `REGION` is not required. Unless `IAM_HOST` is set, the token is generated for the data group endpoint host name, which is the host name Aurora expects.
+
+> [!WARNING]\
+> IAM database authentication is not available yet at the [Aurora DB cluster group routing endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connecting.html), where router users sign in with a password. Use the [Secrets Manager Plugin](./secrets-manager-plugin.md) there, or connect directly to a member cluster to use this plugin. See [IAM database authentication](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html#databaseclustergroups-iam-db-auth) and [Aurora Data Groups and DB Cluster Groups](../using-the-aws-odbc-wrapper.md#aurora-data-groups-and-db-cluster-groups-preview).
+
 ### Sample Code
 
 [IAM Authentication Example](../../../examples/iam_authentication_sample.cpp)
