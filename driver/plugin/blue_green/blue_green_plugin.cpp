@@ -14,6 +14,8 @@
 
 #include "blue_green_plugin.h"
 
+#include <utility>
+
 #include "../../util/auth_provider.h"
 
 #include "blue_green_status_provider.h"
@@ -21,9 +23,10 @@
 #include "../../driver.h"
 
 #include "../../util/connection_string_keys.h"
+#include "../../util/full_service_container.h"
 #include "../../util/logger_wrapper.h"
 #include "../../util/map_utils.h"
-#include "../../util/plugin_chain_builder.h"
+#include "../../util/plugin_manager.h"
 #include "../../util/plugin_service.h"
 
 std::recursive_mutex BlueGreenPlugin::provider_lock_;
@@ -34,11 +37,12 @@ BlueGreenPlugin::BlueGreenPlugin(DBC* dbc) : BlueGreenPlugin(dbc, nullptr) {}
 
 BlueGreenPlugin::BlueGreenPlugin(DBC* dbc, std::shared_ptr<BasePlugin> next_plugin) : BasePlugin(dbc, next_plugin) {
     this->plugin_name_ = "BLUE_GREEN";
+    this->dbc_ = dbc;
     this->conn_attr_ = dbc->conn_attr;
-    this->plugin_service_ = dbc->plugin_service;
-    this->odbc_helper_ = dbc->plugin_service->GetOdbcHelper();
+    this->plugin_service_ = dbc->service_container->GetPluginService();
+    this->odbc_helper_ = dbc->service_container->GetPluginService()->GetOdbcHelper();
     this->blue_green_id_ = MapUtils::GetStringValue(this->conn_attr_, KEY_BG_ID, "BG-1");
-    this->cluster_id_ = dbc->plugin_service->GetClusterId();
+    this->cluster_id_ = dbc->service_container->GetPluginService()->GetClusterId();
 }
 
 BlueGreenPlugin::~BlueGreenPlugin() {
@@ -108,6 +112,14 @@ SQLRETURN BlueGreenPlugin::Connect(
 
     const std::map<std::string, std::string> original_conn_attr = dbc->conn_attr;
 
+    // The DBC being connected may be internal and have no PluginManager, so routes get this connection's chain
+    std::shared_ptr<BasePlugin> plugin_chain;
+    if (this->dbc_) {
+        if (const std::shared_ptr<PluginManager> plugin_manager = this->dbc_->service_container->GetPluginManager()) {
+            plugin_chain = plugin_manager->GetPluginChain();
+        }
+    }
+
     SQLRETURN rc = SQL_ERROR;
     this->start_time_ = std::chrono::steady_clock::now();
     try {
@@ -117,7 +129,7 @@ SQLRETURN BlueGreenPlugin::Connect(
             loop_iteration++;
             const std::string current_route = (*route_itr)->ToString();
             LOG(INFO) << "[ROUTE-LOOP] iteration=" << loop_iteration << ", route=" << current_route;
-            rc = (*route_itr)->Connect(dbc, HostInfo(conn_host), this->odbc_helper_, BlueGreenPlugin::status_map_);
+            rc = (*route_itr)->Connect(dbc, HostInfo(conn_host), this->odbc_helper_, BlueGreenPlugin::status_map_, plugin_chain);
             LOG(INFO) << "[ROUTE-LOOP] iteration=" << loop_iteration << ", returned rc=" << std::to_string(rc);
             if (!SQL_SUCCEEDED(rc)) {
                 this->blue_green_status_ = status_map_->Get(this->blue_green_id_).value_or(BlueGreenStatus{});
@@ -315,12 +327,10 @@ std::shared_ptr<BlueGreenStatusProvider> BlueGreenPlugin::GetOrCreateProvider() 
         monitoring_map.insert_or_assign(KEY_CLUSTER_ID, monitoring_cluster_id);
         delete monitor_dbc_;
         monitor_dbc_ = new DBC();
-        monitor_dbc_->conn_attr = monitoring_map;
-        const std::shared_ptr<PluginService> monitor_plugin_service = std::make_shared<PluginService>(this->odbc_helper_->GetLibLoader(), monitoring_map);
-        const std::shared_ptr<BasePlugin> plugin_head = PluginChainBuilder::MonitoringBuild(monitor_dbc_, monitor_plugin_service);
-        monitor_plugin_service->SetPluginChain(plugin_head);
+        monitor_dbc_->conn_attr = std::move(monitoring_map);
+        FullServiceContainer::InitMonitoringServices(monitor_dbc_, this->odbc_helper_->GetLibLoader());
         provider = std::make_shared<BlueGreenStatusProvider>(
-            monitor_plugin_service,
+            monitor_dbc_->service_container,
             this->conn_attr_,
             BlueGreenPlugin::status_map_,
             this->blue_green_id_,

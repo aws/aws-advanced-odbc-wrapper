@@ -29,6 +29,7 @@
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/plugin/default_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -197,7 +198,7 @@ protected:
         dbcs_.push_back(std::make_unique<DBC>());
         DBC& dbc = *dbcs_.back();
         dbc.env = &env_;
-        dbc.plugin_service = std::make_shared<NoTopologyPluginService>(env_.driver_lib_loader, &env_);
+        dbc.service_container->SetPluginService(std::make_shared<NoTopologyPluginService>(env_.driver_lib_loader, &env_));
         return dbc;
     }
 
@@ -260,7 +261,7 @@ TEST_F(DefaultPluginTest, DriverConnect_ShortBuffer_ReturnsTerminatedPrefixAnd01
 TEST_F(DefaultPluginTest, PluginHooks_OtherDatabase_ReachTheBaseDriver) {
     ASSERT_EQ(SQL_SUCCESS, DriverConnect(nullptr, 0, nullptr));
     DBC& dbc = *dbcs_.back();
-    ASSERT_NE(nullptr, dbc.plugin_head);
+    ASSERT_NE(nullptr, dbc.service_container->GetPluginManager());
     env_.dbc_list.push_back(&dbc);
     STMT stmt;
     stmt.dbc = &dbc;
@@ -363,7 +364,7 @@ namespace {
 TEST_F(DefaultPluginTest, DriverConnect_OtherDatabase_KeepsWhatTheChainWrote) {
     DBC& dbc = NewHandle();
     const auto chain = std::make_shared<HostChangingPlugin>(&dbc, std::make_shared<DefaultPlugin>(&dbc));
-    dbc.plugin_head = chain.get();
+    dbc.service_container->SetPluginManager(std::make_shared<PluginManager>(chain));
     std::vector<SQLTCHAR> in = AppString(CONN_STR);
     ASSERT_EQ(SQL_SUCCESS, RDS_SQLDriverConnect(&dbc, nullptr, in.data(), SQL_NTS, nullptr, 0, nullptr,
                                                 SQL_DRIVER_NOPROMPT));

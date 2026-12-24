@@ -183,8 +183,9 @@ bool DsqlConnectionValidator::CheckSettings(DBC* dbc)
         error = Validate(dbc->conn_attr);
     }
     // The plugin service and chain stay from the handle's first connect, so they fit only a target of the same kind.
-    if (error.empty() && dbc->plugin_service) {
-        const bool first_was_dsql = IsDsqlTarget(dbc->plugin_service->GetOriginalConnAttr());
+    const std::shared_ptr<PluginService> plugin_service = dbc->service_container->GetPluginService();
+    if (error.empty() && plugin_service) {
+        const bool first_was_dsql = IsDsqlTarget(plugin_service->GetOriginalConnAttr());
         const std::string_view reason = DsqlReason(dbc->conn_attr);
         if (first_was_dsql && reason.empty()) {
             error = "This connection handle was first used to connect to Aurora DSQL, and these settings aren't "
