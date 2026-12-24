@@ -82,7 +82,7 @@ psqlODBC and MySQL Connector/ODBC have no option that limits how long a connecti
 
 ### Plugin Order
 
-The plugin runs after the [Failover Plugin](./failover-plugin.md), and before the [Aurora Initial Connection Strategy Plugin](./aurora-initial-connection-strategy-plugin.md), the read/write splitting plugins, the [Custom Endpoint Plugin](./custom-endpoint-plugin.md) and the [Blue Green Plugin](./blue-green-plugin.md):
+When a statement runs, the [Blue Green Plugin](./blue-green-plugin.md), the [Custom Endpoint Plugin](./custom-endpoint-plugin.md), the read/write splitting plugins and the [Aurora Initial Connection Strategy Plugin](./aurora-initial-connection-strategy-plugin.md) see it before this plugin does, and the [Failover Plugin](./failover-plugin.md) sees it after:
 
 - The errors the plugin returns never start a failover, and a connection the Failover Plugin opens starts a new lifetime.
 - The plugin checks the connection the read/write splitting plugins chose for the statement.
