@@ -148,8 +148,16 @@ SQLRETURN FailoverPlugin::Execute(
 bool FailoverPlugin::CheckShouldFailover(const char* sql_state)
 {
     // Check if the SQL State is related to a communication error
-    const bool should_failover = this->dialect_->IsSqlStateNetworkError(sql_state);
-    return should_failover;
+    if (!this->dialect_->IsSqlStateNetworkError(sql_state)) {
+        return false;
+    }
+    // A dialect without a topology query, such as an Aurora DB cluster group routing endpoint's, never has hosts to
+    // fail over to. Return the error now instead of after the failover timeout.
+    if (this->dialect_->GetTopologyQuery().empty()) {
+        LOG(INFO) << "Not failing over after SQL state " << sql_state << ": the dialect has no topology";
+        return false;
+    }
+    return true;
 }
 
 void FailoverPlugin::RemoveHostCandidate(const std::string& host, std::vector<HostInfo>& candidates)
