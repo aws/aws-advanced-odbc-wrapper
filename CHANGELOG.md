@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Connection Lifetime Plugin](https://github.com/aws/aws-advanced-odbc-wrapper/blob/main/docs/using-the-aws-odbc-wrapper/plugins/connection-lifetime-plugin.md), which limits how long a physical connection is used: with `ENABLE_CONNECTION_LIFETIME=1` and `CONNECTION_LIFETIME_MS` set, the first statement outside a transaction after a connection reaches that age replaces the connection with a new one to the configured host and fails with SQLSTATE `08S02`, or, with `CONNECTION_LIFETIME_ACTION=CLOSE`, closes it and fails with `08003`. For example, it retires connections to Aurora DB cluster group routing endpoints before the routing layer closes them at 12 hours
+
 ### Changed
 
 - **Breaking:** Connection strings are now parsed according to the ODBC connection string grammar. A value enclosed in curly braces may contain `;` and `=`, and a literal `}` inside it is written `}}`. Values passed on to the underlying driver keep the braces the application wrote, as before. A connection string passed to `SQLDriverConnect` with an unclosed brace, or with text between a closing brace and the next `;`, is now rejected with SQLSTATE `08001`. See [Connection String Values Containing Special Characters](https://github.com/aws/aws-advanced-odbc-wrapper/blob/main/docs/using-the-aws-odbc-wrapper/using-the-aws-odbc-wrapper.md#connection-string-values-containing-special-characters)
