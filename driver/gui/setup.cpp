@@ -293,6 +293,8 @@ const std::vector<std::pair<std::string, std::string>> DB_DIALECTS = {
     {"Multi-AZ PostgreSQL", VALUE_DB_DIALECT_MULTI_AZ_PG},
     {"Multi-AZ MySQL", VALUE_DB_DIALECT_MULTI_AZ_MYSQL},
     {"Aurora DSQL", VALUE_DB_DIALECT_AURORA_DSQL},
+    {"Aurora DB Cluster Group PostgreSQL", VALUE_DB_DIALECT_AURORA_DB_CLUSTER_GROUP_POSTGRESQL},
+    {"Aurora DB Cluster Group MySQL", VALUE_DB_DIALECT_AURORA_DB_CLUSTER_GROUP_MYSQL},
 };
 
 const std::vector<std::pair<std::string, std::string>> MFA_TYPES = {

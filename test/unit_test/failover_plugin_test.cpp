@@ -26,6 +26,9 @@
 
 #include "failover_mock_objects.h"
 
+#include "../../driver/dialect/dialect_aurora_db_cluster_group.h"
+#include "../../driver/dialect/dialect_aurora_mysql.h"
+#include "../../driver/dialect/dialect_aurora_postgres.h"
 #include "../../driver/host_list_providers/host_list_provider.h"
 #include "../../driver/odbcapi.h"
 #include "../../driver/util/odbc_helper.h"
@@ -222,6 +225,7 @@ public:
     std::shared_ptr<HostListProvider> GetHostListProvider() override { return host_list_provider; }
     std::shared_ptr<HostSelector> GetHostSelector() override { return test_host_selector_; }
     void SetHostSelector(const std::shared_ptr<HostSelector>& selector) { test_host_selector_ = selector; }
+    void SetDialect(const std::shared_ptr<Dialect>& dialect) { test_dialect_ = dialect; }
     std::shared_ptr<Dialect> GetDialect() override { return test_dialect_; }
     std::shared_ptr<OdbcHelper> GetOdbcHelper() override { return test_odbc_helper_; }
     std::string GetClusterId() override { return "test-cluster"; }
@@ -245,6 +249,7 @@ public:
     using FailoverPlugin::FailoverPlugin;
     using FailoverPlugin::FailoverWriter;
     using FailoverPlugin::FailoverReader;
+    using FailoverPlugin::CheckShouldFailover;
 };
 
 }  // namespace
@@ -314,6 +319,32 @@ TEST_F(FailoverWriterTest, OnlyReaderFound_DisconnectsAndFailsAtTimeout) {
     }
     EXPECT_FALSE(IsConnected());
     EXPECT_FALSE(service_->current_host.has_value());
+}
+
+// An Aurora DB cluster group routing endpoint's dialect classifies network errors as its engine does, but has no
+// topology, so failover has no host to go to. The error is returned as it is, instead of after the failover timeout.
+TEST_F(FailoverWriterTest, NoTopologyDialect_NetworkErrorDoesNotFailover) {
+    for (const std::shared_ptr<Dialect>& dialect : std::vector<std::shared_ptr<Dialect>>{
+             std::make_shared<DialectAuroraDbClusterGroupPostgres>(),
+             std::make_shared<DialectAuroraDbClusterGroupMySql>()}) {
+        service_->SetDialect(dialect);
+        const auto plugin = CreatePlugin(std::chrono::seconds(1));
+        ASSERT_TRUE(dialect->IsSqlStateNetworkError("08S01"));
+        EXPECT_FALSE(plugin->CheckShouldFailover("08S01"));
+        EXPECT_FALSE(plugin->CheckShouldFailover("42P01"));
+    }
+}
+
+TEST_F(FailoverWriterTest, TopologyDialect_NetworkErrorFailsOver) {
+    service_->SetDialect(std::make_shared<DialectAuroraPostgres>());
+    const auto postgres_plugin = CreatePlugin(std::chrono::seconds(1));
+    EXPECT_TRUE(postgres_plugin->CheckShouldFailover("08S01"));
+    EXPECT_FALSE(postgres_plugin->CheckShouldFailover("42P01"));
+
+    service_->SetDialect(std::make_shared<DialectAuroraMySql>());
+    const auto mysql_plugin = CreatePlugin(std::chrono::seconds(1));
+    EXPECT_TRUE(mysql_plugin->CheckShouldFailover("HY000"));
+    EXPECT_FALSE(mysql_plugin->CheckShouldFailover("42S02"));
 }
 
 class FailoverReaderTest : public FailoverWriterTest {

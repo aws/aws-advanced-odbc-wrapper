@@ -60,6 +60,10 @@ Neither endpoint leads to a fixed set of DB instances:
 - A data group writer endpoint connects like the cluster endpoint of the DB cluster that holds the data group, and a reader endpoint like its reader endpoint. Both follow the data group when it [moves to another DB cluster](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-moving.html). The move ends every open session in the data group's databases with SQLSTATE `57P01`, so reconnect through the data group endpoint.
 - A DB cluster group routing endpoint leads to an AWS-managed routing layer, not to a DB instance. The routing layer sends each routed statement to the writer of the member cluster that holds its data.
 
+### Dialect
+
+A routing endpoint gets its own dialect, `AURORA_DB_CLUSTER_GROUP_POSTGRESQL` or `AURORA_DB_CLUSTER_GROUP_MYSQL`, so the wrapper doesn't start a topology monitor for it. Set `DATABASE_DIALECT` when `SERVER` is a custom DNS name for a routing endpoint. See [Aurora DB Cluster Group Routing Endpoints](./SupportForRDSMultiAzDBCluster.md#aurora-db-cluster-group-routing-endpoints).
+
 ### Plugins
 
 Plugins that rely on the topology of a DB cluster are not compatible with either endpoint. Behind a data group endpoint, the topology is that of the DB cluster that holds the data group when the connection opens, and its DB instances no longer reach the data group after a move. Behind a routing endpoint, there is no DB instance topology at all. Leave these plugins disabled, as they are by default:

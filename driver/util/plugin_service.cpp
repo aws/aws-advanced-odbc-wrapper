@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "../dialect/dialect.h"
+#include "../dialect/dialect_aurora_db_cluster_group.h"
 #include "../dialect/dialect_aurora_dsql.h"
 #include "../dialect/dialect_aurora_mysql.h"
 #include "../dialect/dialect_aurora_postgres.h"
@@ -338,6 +339,17 @@ std::shared_ptr<Dialect> PluginService::InitDialect(const std::map<std::string, 
             dialect = DatabaseDialectType::AURORA_POSTGRESQL_LIMITLESS;
         }
 
+        // An Aurora DB cluster group routing endpoint has no instance topology, so it gets the engine's routing
+        // endpoint dialect instead of the Aurora one, which would start a topology monitor. Without an engine from the
+        // driver name, the base dialect stays: it has no topology either.
+        if (RdsUtils::IsClusterGroupWriterDns(host) || RdsUtils::IsClusterGroupReaderDns(host)) {
+            if (dialect == DatabaseDialectType::AURORA_POSTGRESQL) {
+                dialect = DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_POSTGRESQL;
+            } else if (dialect == DatabaseDialectType::AURORA_MYSQL) {
+                dialect = DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL;
+            }
+        }
+
         // Aurora DSQL has no topology. Detect it, from the endpoint or the auth type, before the psqlODBC
         // driver-name default (Aurora PostgreSQL) starts a topology monitor. The endpoint is the host psqlODBC connects
         // to: SERVERNAME when it's set, since it comes after SERVER in the connection string.
@@ -363,6 +375,10 @@ std::shared_ptr<Dialect> PluginService::InitDialect(const std::map<std::string, 
             return std::make_shared<DialectMultiAzClusterMySql>();
         case DatabaseDialectType::AURORA_DSQL:
             return std::make_shared<DialectAuroraDsql>();
+        case DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_POSTGRESQL:
+            return std::make_shared<DialectAuroraDbClusterGroupPostgres>();
+        case DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL:
+            return std::make_shared<DialectAuroraDbClusterGroupMySql>();
         default:
             return std::make_shared<Dialect>();
     }

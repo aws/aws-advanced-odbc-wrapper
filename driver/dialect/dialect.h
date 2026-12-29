@@ -33,6 +33,8 @@ enum DatabaseDialectType : std::uint8_t {
     MULTI_AZ_MYSQL,
     MULTI_AZ_PG,
     AURORA_DSQL,
+    AURORA_DB_CLUSTER_GROUP_POSTGRESQL,
+    AURORA_DB_CLUSTER_GROUP_MYSQL,
     UNKNOWN_DIALECT,
 };
 
@@ -43,6 +45,8 @@ static std::map<std::string, DatabaseDialectType> const DATABASE_DIALECT_TABLE =
     {VALUE_DB_DIALECT_MULTI_AZ_MYSQL,               DatabaseDialectType::MULTI_AZ_MYSQL},
     {VALUE_DB_DIALECT_MULTI_AZ_PG,                  DatabaseDialectType::MULTI_AZ_PG},
     {VALUE_DB_DIALECT_AURORA_DSQL,                  DatabaseDialectType::AURORA_DSQL},
+    {VALUE_DB_DIALECT_AURORA_DB_CLUSTER_GROUP_POSTGRESQL, DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_POSTGRESQL},
+    {VALUE_DB_DIALECT_AURORA_DB_CLUSTER_GROUP_MYSQL,      DatabaseDialectType::AURORA_DB_CLUSTER_GROUP_MYSQL},
 };
 
 class Dialect {
