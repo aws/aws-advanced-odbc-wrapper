@@ -340,6 +340,23 @@ TEST_F(DefaultPluginTest, Execute_NewBaseStatementGetsTheWholeCursorName) {
 }
 #endif // UNICODE
 
+// With autocommit off, a statement begins a transaction the application never announces with a BEGIN.
+TEST_F(DefaultPluginTest, Execute_AutocommitOff_StatementOpensATransaction) {
+    for (const bool auto_commit : {true, false}) {
+        SCOPED_TRACE(auto_commit ? "autocommit on" : "autocommit off");
+        DBC& dbc = NewHandle();
+        dbc.wrapped_dbc = &fake_handle;
+        dbc.auto_commit = auto_commit;
+        dbc.transaction_status = TRANSACTION_CLOSED;
+        STMT stmt;
+        stmt.dbc = &dbc;
+        std::vector<SQLTCHAR> text = AppString("INSERT INTO t VALUES (1)");
+
+        DefaultPlugin(&dbc).Execute(&stmt, text.data(), SQL_NTS);
+        EXPECT_EQ(auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN, dbc.transaction_status);
+    }
+}
+
 namespace {
     const std::string INSTANCE_HOST = "instance-1.example.com";
 

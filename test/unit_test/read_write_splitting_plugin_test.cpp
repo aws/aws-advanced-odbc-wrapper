@@ -229,6 +229,7 @@ TEST_F(ReadWriteSplittingPluginTest, RefreshAndStoreTopology_EmptyHosts_ReturnsE
 
 TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadOnly_SwitchesToReader) {
     auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
     dbc_->wrapped_dbc = fake_writer_hdbc_;
     plugin->SetCurrentConnection(fake_writer_hdbc_);
 
@@ -252,6 +253,7 @@ TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadOnly_SwitchesT
 
 TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadWrite_OnWriter_NoSwitch) {
     auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
     dbc_->wrapped_dbc = fake_writer_hdbc_;
     plugin->SetCurrentConnection(fake_writer_hdbc_);
 
@@ -264,6 +266,7 @@ TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadWrite_OnWriter
 
 TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_OtherAttribute_NoSwitch) {
     auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
     dbc_->wrapped_dbc = fake_writer_hdbc_;
     plugin->SetCurrentConnection(fake_writer_hdbc_);
 
@@ -272,4 +275,84 @@ TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_OtherAttribute_NoSwitch) {
         dbc_, SQL_ATTR_AUTOCOMMIT, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_AUTOCOMMIT_ON)), 0);
     EXPECT_TRUE(SQL_SUCCEEDED(ret));
     EXPECT_EQ(dbc_->wrapped_dbc, fake_writer_hdbc_);
+}
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_AccessModeReadOnly_NotConnected_KeptForNextConnect) {
+    auto plugin = MakePlugin();
+    // After SQLDisconnect the base handle is still allocated
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    dbc_->conn_status = CONN_NOT_CONNECTED;
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    EXPECT_CALL(*mock_plugin_service_, SetCurrentHostInfo(_)).Times(0);
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_ONLY)), 0);
+    EXPECT_EQ(SQL_SUCCESS, ret);
+    EXPECT_EQ(nullptr, dbc_->err);
+}
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_SwitchRefusedInTransaction_ReportsTheCauseOnTheConnection) {
+    ON_CALL(*mock_plugin_service_, GetCurrentHostInfo()).WillByDefault(Return(reader_host1_));
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_reader_hdbc_;
+    dbc_->transaction_status = TRANSACTION_OPEN;
+    plugin->SetCurrentConnection(fake_reader_hdbc_);
+
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_WRITE)), 0);
+    EXPECT_EQ(SQL_ERROR, ret);
+    ASSERT_NE(nullptr, dbc_->err);
+    EXPECT_EQ(static_cast<int>(ERR_RW_TX_SWITCH_FAILED), dbc_->err->native_err);
+    EXPECT_NE(std::string::npos, dbc_->err->error_msg.find("transaction"));
+}
+
+namespace {
+    // Records the attributes the plugin sets on the base driver's connections.
+    std::vector<std::pair<SQLHDBC, SQLINTEGER>> g_set_attrs;
+
+    SQLRETURN RecordSetConnectAttr(SQLHDBC hdbc, SQLINTEGER attribute, SQLPOINTER /*value*/, SQLINTEGER /*length*/) {
+        g_set_attrs.emplace_back(hdbc, attribute);
+        return SQL_SUCCESS;
+    }
+
+    class RecordingLibLoader : public RwMockRdsLibLoader {
+    public:
+        RdsPlatform::FuncHandle GetFunction(const std::string& function_name) override {
+            if (function_name == RdsFuncNames::SetConnectAttr) {
+                return reinterpret_cast<RdsPlatform::FuncHandle>(&RecordSetConnectAttr);
+            }
+            return RwMockRdsLibLoader::GetFunction(function_name);
+        }
+    };
+}  // namespace
+
+TEST_F(ReadWriteSplittingPluginTest, Switch_ReappliesTheHandlesAttributesToTheNewConnection) {
+    env_.driver_lib_loader = std::make_shared<RecordingLibLoader>();
+    g_set_attrs.clear();
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_AUTOCOMMIT_OFF)), 0};
+    dbc_->attr_map[SQL_ATTR_CURRENT_CATALOG] = {nullptr, SQL_NTS};
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    DBC* reader_dbc = new DBC();
+    reader_dbc->env = &env_;
+    reader_dbc->wrapped_dbc = fake_reader_hdbc_;
+    reader_dbc->plugin_head = nullptr;
+    ON_CALL(*mock_odbc_helper_, AllocDbc(_, _))
+        .WillByDefault([reader_dbc](SQLHENV&, SQLHDBC& hdbc) -> SQLRETURN {
+            hdbc = static_cast<SQLHDBC>(reader_dbc);
+            return SQL_SUCCESS;
+        });
+    ON_CALL(*mock_next_plugin_, Connect(_, _, _, _, _, _)).WillByDefault(Return(SQL_SUCCESS));
+
+    ASSERT_TRUE(SQL_SUCCEEDED(plugin->SwitchConnectionIfRequired(true, writer_host_)));
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_reader_hdbc_);
+
+    // Autocommit follows the application to the reader; the string attribute does not
+    ASSERT_EQ(1U, g_set_attrs.size());
+    EXPECT_EQ(fake_reader_hdbc_, g_set_attrs[0].first);
+    EXPECT_EQ(SQL_ATTR_AUTOCOMMIT, g_set_attrs[0].second);
 }

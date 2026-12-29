@@ -20,6 +20,10 @@
 #include "../../util/sliding_cache_map.h"
 #include "../base_plugin.h"
 
+#include <optional>
+#include <string>
+#include <utility>
+
 class AbstractReadWriteSplittingPlugin : public BasePlugin {
 public:
     explicit AbstractReadWriteSplittingPlugin(DBC* dbc);
@@ -70,6 +74,9 @@ public:
 
     void SetStmtError(const std::string &msg, SQL_STATE_CODE state);
 
+    // Re-applies the attributes the application set on its handle to a connection a switch moves to.
+    void ApplyHandleAttributes(SQLHDBC wrapped);
+
     virtual bool ShouldUpdateWriterConnection(const HostInfo &current_host) = 0;
 
     virtual bool ShouldUpdateReaderConnection(const HostInfo &current_host) = 0;
@@ -101,6 +108,8 @@ private:
     CacheEntry<DBC*> reader_cache_item_ = CacheEntry<DBC*>();
     const std::chrono::milliseconds default_keep_alive_timeout_ = std::chrono::milliseconds(0);
     std::recursive_mutex lock_;
+    // The last error SetStmtError recorded, so an attribute change can report the cause on the connection
+    std::optional<std::pair<std::string, SQL_STATE_CODE>> last_switch_error_;
 };
 
 #endif // ABSTRACT_READ_WRITE_SPLITTING_PLUGIN_H
