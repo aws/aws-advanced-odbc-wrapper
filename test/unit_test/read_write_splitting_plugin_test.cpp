@@ -382,12 +382,19 @@ TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_ClosedConnection_ReportsTheC
 }
 
 namespace {
+    struct SetAttrCall {
+        SQLHDBC hdbc;
+        SQLINTEGER attribute;
+        SQLPOINTER value;
+    };
     // Records the attributes the plugin sets on the base driver's connections.
-    std::vector<std::pair<SQLHDBC, SQLINTEGER>> g_set_attrs;
+    std::vector<SetAttrCall> g_set_attrs;
+    // The attribute the base driver refuses to set, 0 for none.
+    SQLINTEGER g_failing_attribute = 0;
 
-    SQLRETURN RecordSetConnectAttr(SQLHDBC hdbc, SQLINTEGER attribute, SQLPOINTER /*value*/, SQLINTEGER /*length*/) {
-        g_set_attrs.emplace_back(hdbc, attribute);
-        return SQL_SUCCESS;
+    SQLRETURN RecordSetConnectAttr(SQLHDBC hdbc, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER /*length*/) {
+        g_set_attrs.push_back({hdbc, attribute, value});
+        return attribute == g_failing_attribute ? SQL_ERROR : SQL_SUCCESS;
     }
 
     class RecordingLibLoader : public RwMockRdsLibLoader {
@@ -399,34 +406,132 @@ namespace {
             return RwMockRdsLibLoader::GetFunction(function_name);
         }
     };
+
+    SQLPOINTER AttrValue(const SQLUINTEGER value) {
+        return reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(value));
+    }
 }  // namespace
 
-TEST_F(ReadWriteSplittingPluginTest, Switch_ReappliesTheHandlesAttributesToTheNewConnection) {
-    env_.driver_lib_loader = std::make_shared<RecordingLibLoader>();
-    g_set_attrs.clear();
-    auto plugin = MakePlugin();
-    dbc_->conn_status = CONN_CONNECTED;
-    dbc_->wrapped_dbc = fake_writer_hdbc_;
-    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_AUTOCOMMIT_OFF)), 0};
-    dbc_->attr_map[SQL_ATTR_CURRENT_CATALOG] = {nullptr, SQL_NTS};
-    plugin->SetCurrentConnection(fake_writer_hdbc_);
+class ReadWriteSplittingAttributesTest : public ReadWriteSplittingPluginTest {
+protected:
+    DBC* reader_dbc_ = nullptr;
+    DBC* writer_dbc_ = nullptr;
 
-    DBC* reader_dbc = new DBC();
-    reader_dbc->env = &env_;
-    reader_dbc->wrapped_dbc = fake_reader_hdbc_;
-    reader_dbc->plugin_head = nullptr;
-    ON_CALL(*mock_odbc_helper_, AllocDbc(_, _))
-        .WillByDefault([reader_dbc](SQLHENV&, SQLHDBC& hdbc) -> SQLRETURN {
-            hdbc = static_cast<SQLHDBC>(reader_dbc);
-            return SQL_SUCCESS;
-        });
-    ON_CALL(*mock_next_plugin_, Connect(_, _, _, _, _, _)).WillByDefault(Return(SQL_SUCCESS));
+    void SetUp() override {
+        ReadWriteSplittingPluginTest::SetUp();
+        env_.driver_lib_loader = std::make_shared<RecordingLibLoader>();
+        g_set_attrs.clear();
+        g_failing_attribute = 0;
+
+        reader_dbc_ = new DBC();
+        reader_dbc_->env = &env_;
+        reader_dbc_->wrapped_dbc = fake_reader_hdbc_;
+        reader_dbc_->plugin_head = nullptr;
+        writer_dbc_ = new DBC();
+        writer_dbc_->env = &env_;
+        writer_dbc_->wrapped_dbc = fake_writer_hdbc_;
+        writer_dbc_->plugin_head = nullptr;
+        ON_CALL(*mock_next_plugin_, Connect(_, _, _, _, _, _)).WillByDefault(Return(SQL_SUCCESS));
+    }
+
+    // The next connection the plugin opens is this one.
+    void OpensNext(DBC* conn) {
+        ON_CALL(*mock_odbc_helper_, AllocDbc(_, _))
+            .WillByDefault([conn](SQLHENV&, SQLHDBC& hdbc) -> SQLRETURN {
+                hdbc = static_cast<SQLHDBC>(conn);
+                return SQL_SUCCESS;
+            });
+    }
+
+    void OnWriter(TestableReadWriteSplittingPlugin& plugin) {
+        dbc_->conn_status = CONN_CONNECTED;
+        dbc_->wrapped_dbc = fake_writer_hdbc_;
+        plugin.SetCurrentConnection(fake_writer_hdbc_);
+    }
+};
+
+TEST_F(ReadWriteSplittingAttributesTest, Switch_ReappliesTheHandlesAttributesToTheNewConnection) {
+    auto plugin = MakePlugin();
+    OnWriter(*plugin);
+    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {AttrValue(SQL_AUTOCOMMIT_OFF), 0};
+    dbc_->attr_map[SQL_ATTR_CURRENT_CATALOG] = {nullptr, SQL_NTS};
+    dbc_->attr_map[SQL_ATTR_LOGIN_TIMEOUT] = {AttrValue(5), 0};
+    dbc_->attr_map[SQL_ATTR_CONNECTION_TIMEOUT] = {AttrValue(5), 0};
+    OpensNext(reader_dbc_);
 
     ASSERT_TRUE(SQL_SUCCEEDED(plugin->SwitchConnectionIfRequired(true, writer_host_)));
     EXPECT_EQ(dbc_->wrapped_dbc, fake_reader_hdbc_);
 
-    // Autocommit follows the application to the reader; the string attribute does not
+    // Autocommit follows the application to the reader; a string and the connect timeouts do not
     ASSERT_EQ(1U, g_set_attrs.size());
-    EXPECT_EQ(fake_reader_hdbc_, g_set_attrs[0].first);
-    EXPECT_EQ(SQL_ATTR_AUTOCOMMIT, g_set_attrs[0].second);
+    EXPECT_EQ(fake_reader_hdbc_, g_set_attrs[0].hdbc);
+    EXPECT_EQ(SQL_ATTR_AUTOCOMMIT, g_set_attrs[0].attribute);
+    EXPECT_EQ(AttrValue(SQL_AUTOCOMMIT_OFF), g_set_attrs[0].value);
+}
+
+TEST_F(ReadWriteSplittingAttributesTest, Switch_AppliesTheAccessModeTheApplicationSet) {
+    auto plugin = MakePlugin();
+    OnWriter(*plugin);
+    dbc_->attr_map[SQL_ATTR_ACCESS_MODE] = {AttrValue(SQL_MODE_READ_ONLY), 0};
+    OpensNext(reader_dbc_);
+
+    ASSERT_TRUE(SQL_SUCCEEDED(plugin->SwitchConnectionIfRequired(true, writer_host_)));
+
+    ASSERT_EQ(1U, g_set_attrs.size());
+    EXPECT_EQ(fake_reader_hdbc_, g_set_attrs[0].hdbc);
+    EXPECT_EQ(SQL_ATTR_ACCESS_MODE, g_set_attrs[0].attribute);
+    EXPECT_EQ(AttrValue(SQL_MODE_READ_ONLY), g_set_attrs[0].value);
+}
+
+// Attributes the application changed while on the reader reach the writer it comes back to, not what it had.
+TEST_F(ReadWriteSplittingAttributesTest, SwitchBackToTheWriter_AppliesTheCurrentAttributes) {
+    auto plugin = MakePlugin();
+    OnWriter(*plugin);
+    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {AttrValue(SQL_AUTOCOMMIT_OFF), 0};
+    OpensNext(reader_dbc_);
+    ASSERT_TRUE(SQL_SUCCEEDED(plugin->SwitchConnectionIfRequired(true, writer_host_)));
+
+    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {AttrValue(SQL_AUTOCOMMIT_ON), 0};
+    g_set_attrs.clear();
+    OpensNext(writer_dbc_);
+    ASSERT_TRUE(SQL_SUCCEEDED(plugin->SwitchConnectionIfRequired(false, reader_host1_)));
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_writer_hdbc_);
+
+    ASSERT_EQ(1U, g_set_attrs.size());
+    EXPECT_EQ(fake_writer_hdbc_, g_set_attrs[0].hdbc);
+    EXPECT_EQ(AttrValue(SQL_AUTOCOMMIT_ON), g_set_attrs[0].value);
+}
+
+// Going on without an attribute could leave the application in another mode, so the switch fails and the
+// application stays on the connection it has.
+TEST_F(ReadWriteSplittingAttributesTest, SwitchToWriter_AttributeRefused_KeepsTheCurrentConnection) {
+    ON_CALL(*mock_plugin_service_, GetCurrentHostInfo()).WillByDefault(Return(reader_host1_));
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_reader_hdbc_;
+    plugin->SetCurrentConnection(fake_reader_hdbc_);
+    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {AttrValue(SQL_AUTOCOMMIT_OFF), 0};
+    g_failing_attribute = SQL_ATTR_AUTOCOMMIT;
+    OpensNext(writer_dbc_);
+
+    const SQLRETURN ret = plugin->SwitchConnectionIfRequired(false, reader_host1_);
+    EXPECT_EQ(SQL_ERROR, ret);
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_reader_hdbc_);
+}
+
+TEST_F(ReadWriteSplittingAttributesTest, SetConnectAttr_AttributeRefused_ReportsItOnTheConnection) {
+    ON_CALL(*mock_plugin_service_, GetCurrentHostInfo()).WillByDefault(Return(reader_host1_));
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_reader_hdbc_;
+    plugin->SetCurrentConnection(fake_reader_hdbc_);
+    dbc_->attr_map[SQL_ATTR_AUTOCOMMIT] = {AttrValue(SQL_AUTOCOMMIT_OFF), 0};
+    g_failing_attribute = SQL_ATTR_AUTOCOMMIT;
+    OpensNext(writer_dbc_);
+
+    const SQLRETURN ret = plugin->SetConnectAttr(dbc_, SQL_ATTR_ACCESS_MODE, AttrValue(SQL_MODE_READ_WRITE), 0);
+    EXPECT_EQ(SQL_ERROR, ret);
+    EXPECT_EQ(dbc_->wrapped_dbc, fake_reader_hdbc_);
+    ASSERT_NE(nullptr, dbc_->err);
+    EXPECT_NE(std::string::npos, dbc_->err->error_msg.find("attribute"));
 }

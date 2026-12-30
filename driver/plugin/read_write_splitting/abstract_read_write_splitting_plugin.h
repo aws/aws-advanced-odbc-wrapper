@@ -51,7 +51,8 @@ public:
 
     SQLRETURN SwitchConnectionIfRequired(bool read_only, const HostInfo &current_host);
 
-    void SwitchCurrentConnectionTo(DBC *new_conn, const HostInfo &new_host);
+    // Fails, leaving the current connection in place, if the handle's attributes can't be applied to the new one.
+    SQLRETURN SwitchCurrentConnectionTo(DBC *new_conn, const HostInfo &new_host);
 
     SQLRETURN SwitchToWriterConnection(const HostInfo &current_host);
 
@@ -75,7 +76,7 @@ public:
     void SetStmtError(const std::string &msg, SQL_STATE_CODE state);
 
     // Re-applies the attributes the application set on its handle to a connection a switch moves to.
-    void ApplyHandleAttributes(SQLHDBC wrapped);
+    SQLRETURN ApplyHandleAttributes(SQLHDBC wrapped);
 
     virtual bool ShouldUpdateWriterConnection(const HostInfo &current_host) = 0;
 

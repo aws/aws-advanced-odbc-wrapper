@@ -209,7 +209,9 @@ SQLRETURN SimpleReadWriteSplittingPlugin::InitializeReaderConnection() {
 
     LOG(INFO) << "Successfully connected to a new reader host: '" << this->reader_host_info_.GetHostPortPair() << "'";
     SetReaderConnection(conn, reader_host_info_);
-    SwitchCurrentConnectionTo(conn, reader_host_info_);
+    if (const SQLRETURN switch_ret = SwitchCurrentConnectionTo(conn, reader_host_info_); !SQL_SUCCEEDED(switch_ret)) {
+        return switch_ret;
+    }
     LOG(INFO) << "Switched from a writer to a reader host. New reader host: '" << this->read_endpoint_ << "'";
     return SQL_SUCCESS;
 }
@@ -251,8 +253,7 @@ SQLRETURN SimpleReadWriteSplittingPlugin::InitializeWriterConnection() {
     }
 
     SetWriterConnection(conn, this->writer_host_info_);
-    SwitchCurrentConnectionTo(conn, this->writer_host_info_);
-    return SQL_SUCCESS;
+    return SwitchCurrentConnectionTo(conn, this->writer_host_info_);
 }
 
 HostInfo SimpleReadWriteSplittingPlugin::CreateHostInfo(const std::string &endpoint, HOST_ROLE role) {

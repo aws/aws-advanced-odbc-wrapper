@@ -320,8 +320,7 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToWriterConnection(const HostI
     if (!this->writer_connection_ || odbc_helper_->IsClosed(this->writer_connection_)) {
         ret = InitializeWriterConnection();
     } else {
-        SwitchCurrentConnectionTo(this->writer_connection_, this->writer_host_info_);
-        ret = SQL_SUCCESS;
+        ret = SwitchCurrentConnectionTo(this->writer_connection_, this->writer_host_info_);
     }
 
     if (SQL_SUCCEEDED(ret)) {
@@ -332,17 +331,20 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToWriterConnection(const HostI
     return ret;
 }
 
-void AbstractReadWriteSplittingPlugin::SwitchCurrentConnectionTo(DBC* new_conn, const HostInfo &new_host) {
+SQLRETURN AbstractReadWriteSplittingPlugin::SwitchCurrentConnectionTo(DBC* new_conn, const HostInfo &new_host) {
     const SQLHDBC new_conn_wrapped = new_conn->wrapped_dbc;
 
     if (new_conn->wrapped_dbc == current_connection_) {
-        return;
+        return SQL_SUCCESS;
     }
 
     // Hold DBC lock across the whole swap so a concurrent Execute never sees the old handle
     const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc_->lock);
 
-    ApplyHandleAttributes(new_conn_wrapped);
+    // Before anything is torn down, so a failure leaves the application on the connection it has
+    if (!SQL_SUCCEEDED(ApplyHandleAttributes(new_conn_wrapped))) {
+        return SQL_ERROR;
+    }
 
     if (current_connection_ != nullptr) {
         // Null out underlying statements, they can be reallocated in the default plugin using the new connection.
@@ -409,6 +411,7 @@ void AbstractReadWriteSplittingPlugin::SwitchCurrentConnectionTo(DBC* new_conn, 
         service->SetCurrentHostInfo(new_host);
     }
     LOG(INFO) << "Switched underlying connection.";
+    return SQL_SUCCESS;
 }
 
 SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToReaderConnection(const HostInfo &current_host) {
@@ -424,9 +427,10 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToReaderConnection(const HostI
     if (reader_conn == nullptr || odbc_helper_->IsClosed(reader_conn)) {
         ret = InitializeReaderConnection();
     } else {
-        SwitchCurrentConnectionTo(reader_conn, reader_host_info_);
-        LOG(INFO) << "Switched from a writer to a reader host. New reader host: '" << reader_host_info_.GetHost() << "'";
-        ret = SQL_SUCCESS;
+        ret = SwitchCurrentConnectionTo(reader_conn, reader_host_info_);
+        if (SQL_SUCCEEDED(ret)) {
+            LOG(INFO) << "Switched from a writer to a reader host. New reader host: '" << reader_host_info_.GetHost() << "'";
+        }
     }
 
     return ret;
@@ -503,27 +507,35 @@ DBC* AbstractReadWriteSplittingPlugin::GetCurrentReaderConn() {
     return reader_cache_item_.value;
 }
 
-void AbstractReadWriteSplittingPlugin::ApplyHandleAttributes(SQLHDBC wrapped) {
+SQLRETURN AbstractReadWriteSplittingPlugin::ApplyHandleAttributes(SQLHDBC wrapped) {
     if (!wrapped) {
-        return;
+        return SQL_SUCCESS;
     }
     // The connection a switch moves to is not the one the application set its attributes on, such as autocommit
-    // and the access mode. String values are skipped: the application may have freed them since.
+    // and the access mode. String values are skipped: the application may have freed them since. The timeouts
+    // only matter while connecting.
     for (const auto& [key, val] : dbc_->attr_map) {
-        if (OdbcHelper::IsStringConnectAttr(key)) {
+        if (OdbcHelper::IsStringConnectAttr(key) || key == SQL_ATTR_LOGIN_TIMEOUT || key == SQL_ATTR_CONNECTION_TIMEOUT) {
             continue;
         }
         const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(
             dbc_->env->driver_lib_loader, RdsFuncNames::SetConnectAttr, wrapped, key, val.first, val.second);
         if (!SQL_SUCCEEDED(res.fn_result)) {
-            LOG(WARNING) << "Unable to apply connection attribute " << key << " to the new connection";
+            // Moving on without it could leave the application in another mode, such as autocommit
+            SetStmtError("Unable to apply connection attribute " + std::to_string(key) + " to the new connection.",
+                ERR_RW_SWITCH_FAILED);
+            return SQL_ERROR;
         }
     }
+    return SQL_SUCCESS;
 }
 
 void AbstractReadWriteSplittingPlugin::SetStmtError(const std::string &msg, SQL_STATE_CODE state) {
     LOG(ERROR) << msg;
-    last_switch_error_ = std::make_pair(msg, state);
+    // The first cause wins: callers add a general message after the specific one
+    if (!last_switch_error_) {
+        last_switch_error_ = std::make_pair(msg, state);
+    }
     if (!annotate_statements_) {
         return;
     }
