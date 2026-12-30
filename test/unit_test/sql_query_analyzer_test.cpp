@@ -176,3 +176,18 @@ TEST_F(SqlQueryAnalyzerTest, LongTextIsAnalyzed) {
     EXPECT_TRUE(SqlQueryAnalyzer::DoesOpenTransaction("BEGIN" + spaces + "/* " + long_text + " */"));
     EXPECT_EQ("SELECT 1", SqlQueryAnalyzer::GetFirstSqlStatement("SELECT" + spaces + "1"));
 }
+
+TEST_F(SqlQueryAnalyzerTest, IsReadOnlyStatement) {
+    EXPECT_TRUE(SqlQueryAnalyzer::IsReadOnlyStatement("SELECT 1"));
+    EXPECT_TRUE(SqlQueryAnalyzer::IsReadOnlyStatement("  /* c */ select count(*) from t;"));
+    EXPECT_TRUE(SqlQueryAnalyzer::IsReadOnlyStatement("SHOW TABLES"));
+    EXPECT_TRUE(SqlQueryAnalyzer::IsReadOnlyStatement("SELECT 1; SELECT 2"));
+
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement(""));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement("INSERT INTO t VALUES (1)"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement("UPDATE t SET a = 1"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement("SELECT 1; INSERT INTO t VALUES (1)"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement("SELECT * FROM t FOR UPDATE"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement("SELECT * FROM t FOR SHARE"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsReadOnlyStatement("SELECT a INTO u FROM t"));
+}
