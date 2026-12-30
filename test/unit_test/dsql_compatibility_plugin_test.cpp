@@ -32,6 +32,7 @@
 #include "../../driver/plugin/dsql/dsql_compatibility_plugin.h"
 #include "../../driver/util/connection_string_helper.h"
 #include "../../driver/util/connection_string_keys.h"
+#include "../../driver/util/odbc_helper.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 
@@ -202,7 +203,7 @@ protected:
 
     void TearDown() override {
         // The fake handles point at test objects; never let them outlive the test.
-        stmt_.wrapped_stmt = SQL_NULL_HSTMT;
+        OdbcHelper::SetWrappedStmt(&stmt_, SQL_NULL_HSTMT);
         dbc_.wrapped_dbc = SQL_NULL_HDBC;
         env_.wrapped_env = SQL_NULL_HENV;
         dbc_.plugin_head = nullptr;
@@ -232,7 +233,7 @@ protected:
     void Connect() {
         dbc_.wrapped_dbc = static_cast<SQLHDBC>(&g_base_dbc_stand_in);
         dbc_.conn_status = CONN_CONNECTED;
-        stmt_.wrapped_stmt = static_cast<SQLHSTMT>(&g_base_stmt_stand_in);
+        OdbcHelper::SetWrappedStmt(&stmt_, static_cast<SQLHSTMT>(&g_base_stmt_stand_in));
     }
 };
 
