@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -24,10 +25,12 @@
 #include <string>
 #include <vector>
 
+#include "../../driver/dialect/dialect_aurora_postgres.h"
 #include "../../driver/driver.h"
 #include "../../driver/error.h"
 #include "../../driver/host_info.h"
 #include "../../driver/host_list_providers/host_list_provider.h"
+#include "../../driver/host_list_providers/topology_util.h"
 #include "../../driver/odbcapi.h"
 #include "../../driver/odbcapi_rds_helper.h"
 #include "../../driver/plugin/aurora_initial_connection_strategy/aurora_initial_connection_strategy_plugin.h"
@@ -35,6 +38,7 @@
 #include "../../driver/plugin/connection_lifetime/connection_lifetime_plugin.h"
 #include "../../driver/plugin/default_plugin.h"
 #include "../../driver/plugin/failover/failover_plugin.h"
+#include "../../driver/plugin/read_write_splitting/read_write_splitting_plugin.h"
 #include "../../driver/util/attribute_validator.h"
 #include "../../driver/util/connection_lifetime_tracker.h"
 #include "../../driver/util/connection_string_keys.h"
@@ -46,6 +50,7 @@
 namespace {
     const std::string CONFIGURED_HOST = "database-1.cluster-xyz.us-east-2.rds.amazonaws.com";
     const std::string INSTANCE_HOST = "instance-2.xyz.us-east-2.rds.amazonaws.com";
+    const std::string READER_HOST = "instance-3.xyz.us-east-2.rds.amazonaws.com";
     const std::string CONFIGURED_PORT = "5432";
     constexpr std::chrono::milliseconds LIFETIME{1000};
 
@@ -93,6 +98,10 @@ namespace {
             dbc->wrapped_dbc = SQL_NULL_HDBC;
         }
 
+        bool IsClosed(SQLHDBC hdbc) override {
+            return hdbc == SQL_NULL_HDBC || static_cast<DBC*>(hdbc)->wrapped_dbc == SQL_NULL_HDBC;
+        }
+
         std::string GetSqlStateAndLogMessage(DBC* /* dbc */, std::string& out_message) override {
             out_message = cause_message;
             return cause_state;
@@ -105,9 +114,23 @@ namespace {
 
     class LifetimeTestHostListProvider : public HostListProvider {
     public:
-        LifetimeTestHostListProvider() : HostListProvider("test-cluster") {}
+        explicit LifetimeTestHostListProvider(std::vector<HostInfo> hosts = {})
+            : HostListProvider("test-cluster"), hosts_(std::move(hosts)) {}
         HostInfo GetConnectionInfo(SQLHDBC hdbc) override {
-            return HostInfo(static_cast<DBC*>(hdbc)->conn_attr.at(KEY_SERVER), 5432);
+            const std::string server = static_cast<DBC*>(hdbc)->conn_attr.at(KEY_SERVER);
+            const auto it = std::ranges::find_if(hosts_, [&server](const HostInfo& host) { return host.GetHost() == server; });
+            return it == hosts_.end() ? HostInfo(server, 5432) : *it;
+        }
+
+    private:
+        std::vector<HostInfo> hosts_;
+    };
+
+    class LifetimeTestTopologyUtil : public TopologyUtil {
+    public:
+        std::vector<HostInfo> GetHosts(SQLHDBC /* hdbc */, const HostInfo& /* initial_host */,
+            const HostInfo& /* host_template */) override {
+            return {};
         }
     };
 
@@ -120,9 +143,18 @@ namespace {
         std::shared_ptr<OdbcHelper> GetOdbcHelper() override { return odbc_helper; }
         std::shared_ptr<HostListProvider> GetHostListProvider() override { return host_list_provider; }
         void SetCurrentHostInfo(const HostInfo& info) override { current_hosts.push_back(info); }
+        HostInfo GetCurrentHostInfo() override { return current_hosts.empty() ? HostInfo{} : current_hosts.back(); }
+        std::shared_ptr<Dialect> GetDialect() override { return dialect; }
+        std::shared_ptr<TopologyUtil> GetTopologyUtil() override { return topology_util; }
+        std::vector<HostInfo> GetHosts() override { return hosts; }
+        void RefreshHosts() override {}
+        void ForceRefreshHosts(bool /* verify_writer */, std::chrono::milliseconds /* timeout_ms */) override {}
 
         std::shared_ptr<LifetimeTestOdbcHelper> odbc_helper = std::make_shared<LifetimeTestOdbcHelper>();
         std::shared_ptr<HostListProvider> host_list_provider = std::make_shared<LifetimeTestHostListProvider>();
+        std::shared_ptr<Dialect> dialect = std::make_shared<DialectAuroraPostgres>();
+        std::shared_ptr<TopologyUtil> topology_util = std::make_shared<LifetimeTestTopologyUtil>();
+        std::vector<HostInfo> hosts;
         std::vector<HostInfo> current_hosts;
 
     private:
@@ -147,7 +179,9 @@ namespace {
                 return SQL_ERROR;
             }
             // Instances behind a cluster endpoint: the connect ends up with SERVER set to one of them
-            dbc->conn_attr.insert_or_assign(KEY_SERVER, INSTANCE_HOST);
+            if (dbc->conn_attr.at(KEY_SERVER) == CONFIGURED_HOST) {
+                dbc->conn_attr.insert_or_assign(KEY_SERVER, INSTANCE_HOST);
+            }
             dbc->conn_status = CONN_CONNECTED;
             dbc->transaction_status = dbc->auto_commit ? TRANSACTION_CLOSED : TRANSACTION_OPEN;
             return SQL_SUCCESS;
@@ -741,6 +775,169 @@ TEST_F(ConnectionLifetimeTrackerTest, WhenFull_TheLeastRecentlyUsedConnectionGoe
     EXPECT_TRUE(tracker_.IsTracked(&connections_[0]));
     EXPECT_FALSE(tracker_.IsTracked(&connections_[1]));
     EXPECT_TRUE(tracker_.IsTracked(&connections_[ConnectionLifetimeTracker::MAX_TRACKED_CONNECTIONS]));
+}
+
+// Read/write splitting
+
+// The splitting plugin runs a statement before the lifetime plugin does, so an expired connection is replaced or closed
+// while the splitting plugin is in the middle of its own Execute, holding references to that connection.
+class ConnectionLifetimeSplittingTest : public ConnectionLifetimePluginTest {
+protected:
+    const std::string SET_READ_ONLY = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+    const std::string SET_READ_WRITE = "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE";
+    const HostInfo writer_{INSTANCE_HOST, 5432, UP, WRITER};
+    const HostInfo reader_{READER_HOST, 5432, UP, READER};
+    std::shared_ptr<ReadWriteSplittingPlugin> splitting_;
+
+    void TearDown() override {
+        if (splitting_) {
+            // As SQLDisconnect does
+            splitting_->ReleaseResources();
+            splitting_.reset();
+        }
+        ConnectionLifetimePluginTest::TearDown();
+    }
+
+    // Connects to the writer behind the cluster endpoint, through both plugins
+    void ConnectWithSplitting(const std::string& action) {
+        Build(action);
+        service_->hosts = {writer_, reader_};
+        service_->host_list_provider = std::make_shared<LifetimeTestHostListProvider>(service_->hosts);
+        splitting_ = std::make_shared<ReadWriteSplittingPlugin>(dbc_, plugin_);
+        dbc_->plugin_head = splitting_.get();
+        ASSERT_EQ(SQL_SUCCESS, splitting_->Connect(dbc_, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+        service_->SetCurrentHostInfo(writer_);
+    }
+
+    SQLRETURN Run(const std::string& query) {
+        SqlText text(query);
+        return splitting_->Execute(stmt_, text.Get(), SQL_NTS);
+    }
+
+    static std::ptrdiff_t TimesFreed(SQLHDBC connection) {
+        return std::ranges::count(freed_handles, static_cast<SQLHANDLE>(connection));
+    }
+
+    // A reader connection expires, the application restores its session state and goes on reading and writing. The
+    // splitting plugin drops its connections when it reads a failover SQLSTATE after the failed statement.
+    void ExpectAReplacedReaderKeepsSplittingWorking(const std::string& state_read_by_splitting) {
+        ConnectWithSplitting("RECONNECT");
+        service_->odbc_helper->cause_state = state_read_by_splitting;
+        ASSERT_EQ(SQL_SUCCESS, Run(SET_READ_ONLY));
+        const SQLHDBC reader = dbc_->wrapped_dbc;
+        next_->executed_on.clear();
+        Advance(LIFETIME);
+
+        EXPECT_EQ(SQL_ERROR, Run("SELECT 1"));
+        EXPECT_EQ("08S02", StmtState());
+        EXPECT_TRUE(next_->executed_on.empty());
+        EXPECT_EQ(CONFIGURED_HOST, next_->connect_servers.back());
+        EXPECT_EQ(INSTANCE_HOST, service_->GetCurrentHostInfo().GetHost());
+        const SQLHDBC replacement = dbc_->wrapped_dbc;
+        EXPECT_NE(nullptr, replacement);
+        EXPECT_NE(reader, replacement);
+        EXPECT_EQ(1, TimesFreed(reader));
+        EXPECT_EQ(0, TimesFreed(replacement));
+
+        // The application sets the session up again, then reads and writes
+        EXPECT_EQ(SQL_SUCCESS, Run(SET_READ_ONLY));
+        const SQLHDBC second_reader = dbc_->wrapped_dbc;
+        EXPECT_NE(replacement, second_reader);
+        EXPECT_EQ(READER_HOST, next_->connect_servers.back());
+        EXPECT_EQ(1, TimesFreed(replacement));
+        EXPECT_EQ(SQL_SUCCESS, Run(SET_READ_WRITE));
+        const SQLHDBC second_writer = dbc_->wrapped_dbc;
+        EXPECT_NE(second_reader, second_writer);
+        EXPECT_EQ(INSTANCE_HOST, next_->connect_servers.back());
+        EXPECT_EQ(1, TimesFreed(second_reader));
+        EXPECT_EQ((std::vector<SQLHDBC>{second_reader, second_writer}), next_->executed_on);
+
+        // And the connection it is left with has a lifetime too
+        Advance(LIFETIME);
+        EXPECT_EQ(SQL_ERROR, Run("SELECT 1"));
+        EXPECT_EQ("08S02", StmtState());
+        EXPECT_EQ(1, TimesFreed(second_writer));
+    }
+};
+
+TEST_F(ConnectionLifetimeSplittingTest, EachConnectionHasALifetimeOfItsOwn) {
+    ConnectWithSplitting("RECONNECT");
+    const SQLHDBC writer = dbc_->wrapped_dbc;
+    Advance(LIFETIME - std::chrono::milliseconds(1));
+    ASSERT_EQ(SQL_SUCCESS, Run(SET_READ_ONLY));
+    const SQLHDBC reader = dbc_->wrapped_dbc;
+    ASSERT_NE(writer, reader);
+    EXPECT_EQ(READER_HOST, service_->GetCurrentHostInfo().GetHost());
+
+    // The writer connection would be older than the lifetime by now
+    Advance(LIFETIME - std::chrono::milliseconds(1));
+    EXPECT_EQ(SQL_SUCCESS, Run("SELECT 1"));
+    EXPECT_EQ(reader, next_->executed_on.back());
+
+    Advance(std::chrono::milliseconds(1));
+    EXPECT_EQ(SQL_ERROR, Run("SELECT 1"));
+    EXPECT_EQ("08S02", StmtState());
+}
+
+// The switch opens a connection, so the statement that asks for it runs even though the connection it replaces expired.
+TEST_F(ConnectionLifetimeSplittingTest, SwitchingAwayFromAnExpiredConnection_RunsTheStatement) {
+    ConnectWithSplitting("RECONNECT");
+    const SQLHDBC writer = dbc_->wrapped_dbc;
+    Advance(LIFETIME);
+
+    EXPECT_EQ(SQL_SUCCESS, Run(SET_READ_ONLY));
+    EXPECT_NE(writer, dbc_->wrapped_dbc);
+    EXPECT_EQ(std::vector<SQLHDBC>{dbc_->wrapped_dbc}, next_->executed_on);
+    EXPECT_EQ(1, TimesFreed(writer));
+}
+
+TEST_F(ConnectionLifetimeSplittingTest, Reconnect_ReplacesAReader_AndSplittingKeepsWorking) {
+    ExpectAReplacedReaderKeepsSplittingWorking("");
+}
+
+TEST_F(ConnectionLifetimeSplittingTest, Reconnect_ReplacesAReader_AndSplittingHandlesItAsAFailover) {
+    ExpectAReplacedReaderKeepsSplittingWorking("08S02");
+}
+
+TEST_F(ConnectionLifetimeSplittingTest, ReconnectFailure_KeepsTheReader) {
+    ConnectWithSplitting("RECONNECT");
+    ASSERT_EQ(SQL_SUCCESS, Run(SET_READ_ONLY));
+    const SQLHDBC reader = dbc_->wrapped_dbc;
+    Advance(LIFETIME);
+    next_->fail_connect = true;
+
+    EXPECT_EQ(SQL_ERROR, Run("SELECT 1"));
+    EXPECT_EQ("08001", StmtState());
+    EXPECT_EQ(reader, dbc_->wrapped_dbc);
+    EXPECT_EQ(0, TimesFreed(reader));
+    EXPECT_EQ(READER_HOST, service_->GetCurrentHostInfo().GetHost());
+
+    next_->fail_connect = false;
+    EXPECT_EQ(SQL_SUCCESS, Run(SET_READ_WRITE));
+    EXPECT_EQ(1, TimesFreed(reader));
+}
+
+// A read-only switch opens a connection of its own. On a handle the plugin closed, it must not.
+TEST_F(ConnectionLifetimeSplittingTest, Close_StaysClosed_WhenTheApplicationSwitches) {
+    ConnectWithSplitting("CLOSE");
+    ASSERT_EQ(SQL_SUCCESS, Run(SET_READ_ONLY));
+    const SQLHDBC reader = dbc_->wrapped_dbc;
+    next_->executed_on.clear();
+    Advance(LIFETIME);
+
+    EXPECT_EQ(SQL_ERROR, Run("SELECT 1"));
+    EXPECT_EQ("08003", StmtState());
+    EXPECT_EQ(1, TimesFreed(reader));
+    const std::size_t connects = next_->connect_servers.size();
+
+    for (const std::string& query : {SET_READ_WRITE, SET_READ_ONLY, std::string("SELECT 1")}) {
+        EXPECT_EQ(SQL_ERROR, Run(query)) << query;
+        EXPECT_EQ("08003", StmtState()) << query;
+        EXPECT_EQ(nullptr, dbc_->wrapped_dbc) << query;
+    }
+    EXPECT_EQ(connects, next_->connect_servers.size());
+    EXPECT_TRUE(next_->executed_on.empty());
+    EXPECT_EQ(1, TimesFreed(reader));
 }
 
 // Chain
