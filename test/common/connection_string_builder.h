@@ -249,6 +249,13 @@ public:
         return *this;
     }
 
+    ConnectionStringBuilder& withConnectionLifetime(const int& lifetime_ms, const std::string& action) {
+        conn_str_ += "ENABLE_CONNECTION_LIFETIME=1;";
+        conn_str_ += "CONNECTION_LIFETIME_MS=" + std::to_string(lifetime_ms) + ";";
+        conn_str_ += "CONNECTION_LIFETIME_ACTION=" + action + ";";
+        return *this;
+    }
+
     std::string getString() const {
         return conn_str_;
     }
