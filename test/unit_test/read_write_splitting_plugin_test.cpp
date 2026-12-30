@@ -304,7 +304,81 @@ TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_SwitchRefusedInTransaction_R
     EXPECT_EQ(SQL_ERROR, ret);
     ASSERT_NE(nullptr, dbc_->err);
     EXPECT_EQ(static_cast<int>(ERR_RW_TX_SWITCH_FAILED), dbc_->err->native_err);
+    EXPECT_EQ("25001", dbc_->err->sqlstate);
     EXPECT_NE(std::string::npos, dbc_->err->error_msg.find("transaction"));
+}
+
+// A refused attribute change is the application's only failure; its open statements stay as they are.
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_SwitchRefused_LeavesTheOpenStatementsAlone) {
+    ON_CALL(*mock_plugin_service_, GetCurrentHostInfo()).WillByDefault(Return(reader_host1_));
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_reader_hdbc_;
+    dbc_->transaction_status = TRANSACTION_OPEN;
+    plugin->SetCurrentConnection(fake_reader_hdbc_);
+
+    STMT stmt;
+    stmt.dbc = dbc_;
+    stmt.wrapped_stmt = reinterpret_cast<SQLHSTMT>(0x3000);
+    dbc_->stmt_list.push_back(&stmt);
+
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_WRITE)), 0);
+    dbc_->stmt_list.clear();
+
+    EXPECT_EQ(SQL_ERROR, ret);
+    EXPECT_EQ(reinterpret_cast<SQLHSTMT>(0x3000), stmt.wrapped_stmt);
+    EXPECT_EQ(nullptr, stmt.err);
+}
+
+// The same refusal while executing is the statement's failure, so the statements are marked.
+TEST_F(ReadWriteSplittingPluginTest, SwitchRefused_OutsideAnAttributeChange_MarksTheStatements) {
+    auto plugin = MakePlugin();
+    dbc_->wrapped_dbc = fake_reader_hdbc_;
+    dbc_->transaction_status = TRANSACTION_OPEN;
+    plugin->SetCurrentConnection(fake_reader_hdbc_);
+
+    STMT stmt;
+    stmt.dbc = dbc_;
+    stmt.wrapped_stmt = reinterpret_cast<SQLHSTMT>(0x3000);
+    dbc_->stmt_list.push_back(&stmt);
+
+    const SQLRETURN ret = plugin->SwitchConnectionIfRequired(false, reader_host1_);
+    dbc_->stmt_list.clear();
+
+    EXPECT_EQ(SQL_ERROR, ret);
+    EXPECT_EQ(nullptr, stmt.wrapped_stmt);
+    ASSERT_NE(nullptr, stmt.err);
+    EXPECT_EQ("25001", stmt.err->sqlstate);
+}
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_NoHosts_ReportsTheTopologyFailure) {
+    ON_CALL(*mock_plugin_service_, GetHosts()).WillByDefault(Return(std::vector<HostInfo>{}));
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_ONLY)), 0);
+    EXPECT_EQ(SQL_ERROR, ret);
+    ASSERT_NE(nullptr, dbc_->err);
+    EXPECT_EQ(static_cast<int>(ERR_RW_SWITCH_FAILED), dbc_->err->native_err);
+    EXPECT_EQ("08007", dbc_->err->sqlstate);
+}
+
+TEST_F(ReadWriteSplittingPluginTest, SetConnectAttr_ClosedConnection_ReportsTheClosedConnection) {
+    ON_CALL(*mock_odbc_helper_, IsClosed(_)).WillByDefault(Return(true));
+    auto plugin = MakePlugin();
+    dbc_->conn_status = CONN_CONNECTED;
+    dbc_->wrapped_dbc = fake_writer_hdbc_;
+    plugin->SetCurrentConnection(fake_writer_hdbc_);
+
+    const SQLRETURN ret = plugin->SetConnectAttr(
+        dbc_, SQL_ATTR_ACCESS_MODE, reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_MODE_READ_ONLY)), 0);
+    EXPECT_EQ(SQL_ERROR, ret);
+    ASSERT_NE(nullptr, dbc_->err);
+    EXPECT_EQ("08003", dbc_->err->sqlstate);
 }
 
 namespace {

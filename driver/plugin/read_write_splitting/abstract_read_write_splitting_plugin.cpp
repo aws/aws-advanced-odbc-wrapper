@@ -182,9 +182,10 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SetConnectAttr(
 
     const std::lock_guard<std::recursive_mutex> lock_guard(lock_);
     last_switch_error_.reset();
+    annotate_statements_ = false;
     const SQLRETURN switch_ret = SwitchConnectionIfRequired(read_only, curr_host);
+    annotate_statements_ = true;
     if (!SQL_SUCCEEDED(switch_ret)) {
-        // SetStmtError only annotates statements; give the connection the same cause
         ClearError(dbc_);
         if (last_switch_error_) {
             dbc_->err = std::make_unique<ErrInfo>(last_switch_error_->first, last_switch_error_->second);
@@ -523,6 +524,9 @@ void AbstractReadWriteSplittingPlugin::ApplyHandleAttributes(SQLHDBC wrapped) {
 void AbstractReadWriteSplittingPlugin::SetStmtError(const std::string &msg, SQL_STATE_CODE state) {
     LOG(ERROR) << msg;
     last_switch_error_ = std::make_pair(msg, state);
+    if (!annotate_statements_) {
+        return;
+    }
     const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc_->lock);
     for (STMT* stmt : dbc_->stmt_list) {
         const std::lock_guard<std::recursive_mutex> lock_guard_stmt(stmt->lock);

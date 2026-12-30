@@ -110,6 +110,9 @@ private:
     std::recursive_mutex lock_;
     // The last error SetStmtError recorded, so an attribute change can report the cause on the connection
     std::optional<std::pair<std::string, SQL_STATE_CODE>> last_switch_error_;
+    // False while an attribute change switches connections: its failure goes on the connection, and the
+    // application's open statements are left as they are.
+    bool annotate_statements_ = true;
 };
 
 #endif // ABSTRACT_READ_WRITE_SPLITTING_PLUGIN_H
