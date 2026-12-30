@@ -130,7 +130,7 @@ SQLRETURN ConnectionLifetimePlugin::Connect(
     SQLSMALLINT *  StringLengthPtr,
     SQLUSMALLINT   DriverCompletion)
 {
-    DBC* dbc = static_cast<DBC*>(ConnectionHandle);
+    const DBC* dbc = static_cast<DBC*>(ConnectionHandle);
     const bool application_handle = dbc == dbc_;
     // The driver's own connections (topology and other monitors) are never retired. The application's handle always
     // is: a connect routing can mark it as a monitoring connection only to skip other plugins.
