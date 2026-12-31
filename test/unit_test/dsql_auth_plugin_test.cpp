@@ -21,6 +21,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -30,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -39,13 +41,16 @@
 
 #include "../../driver/dialect/dialect_aurora_dsql.h"
 #include "../../driver/driver.h"
+#include "../../driver/odbcapi_rds_helper.h"
 #include "../../driver/plugin/dsql/dsql_auth_plugin.h"
+#include "../../driver/plugin/dsql/dsql_compatibility_plugin.h"
 #include "../../driver/plugin/dsql/dsql_plugin_helper.h"
 #include "../../driver/util/aws_sdk_helper.h"
 #include "../../driver/util/connection_string_helper.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/logger_wrapper.h"
 #include "../../driver/util/rds_lib_loader.h"
+#include "../../driver/util/rds_strings.h"
 
 #ifndef AWS_PROFILE_TEST_RESOURCES_DIR
     #error "AWS_PROFILE_TEST_RESOURCES_DIR must be defined by the build"
@@ -195,6 +200,81 @@ TEST_F(DsqlAuthPluginTest, Connect_Dsql_ErasesThePasswordAfterTheConnect) {
     }
 }
 
+namespace {
+    const std::string BASE_DRIVER_PATH = "/nonexistent/dsql-auth-plugin-test/libbase.so";
+
+    // A connection string as the application passes it.
+    std::vector<SQLTCHAR> AppString(const std::string& text) {
+#ifdef UNICODE
+        const std::vector<uint16_t> utf16 = ConvertUTF8ToUTF16(text);
+        return {utf16.begin(), utf16.end()};
+#else
+        std::vector<SQLTCHAR> out(text.begin(), text.end());
+        out.push_back(0);
+        return out;
+#endif
+    }
+}  // namespace
+
+// SQLDriverConnect on dbc_, over an environment that holds a loader for the base driver's path, which loads nothing,
+// and a base environment handle.
+class DsqlAuthPluginDriverConnectTest : public DsqlAuthPluginTest {
+protected:
+    ENV env_;
+    int base_env_stand_in_ = 0;
+
+    void SetUp() override {
+        DsqlAuthPluginTest::SetUp();
+        env_.driver_lib_loader = std::make_shared<RdsLibLoader>(BASE_DRIVER_PATH);
+        env_.wrapped_env = static_cast<SQLHENV>(&base_env_stand_in_);
+        dbc_->env = &env_;
+        dbc_->conn_attr.clear();
+    }
+
+    SQLRETURN DriverConnect(const std::string& settings) {
+        std::vector<SQLTCHAR> in = AppString("DRIVER={AWS Advanced ODBC Wrapper};BASE_DRIVER=" + BASE_DRIVER_PATH + ";"
+                                             + settings);
+        return RDS_SQLDriverConnect(dbc_, nullptr, in.data(), SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+    }
+};
+
+// On Unix the test DSNs come from resources/odbc.ini through ODBCSYSINI. Windows DSNs live in the registry.
+#ifndef _WIN32
+// A reused handle parses the next connection string into the same conn_attr, and a DSN fills only the keys that aren't
+// set. The UID a connect derived (its default here) doesn't stay there, whether the connect succeeds or fails, so the
+// next connect gets the DSN's user.
+TEST_F(DsqlAuthPluginDriverConnectTest, ReusedHandle_NextConnectGetsTheDsnsUser) {
+    const ScopedEnvVars env({{"ODBCSYSINI", std::string(AWS_PROFILE_TEST_RESOURCES_DIR)}});
+    DsqlAuthPlugin plugin(dbc_, mock_base_plugin_, mock_auth_provider_);
+    dbc_->plugin_head = &plugin;
+    EXPECT_CALL(*mock_auth_provider_, GetToken(testing::_, testing::_, testing::_, testing::_,
+        testing::_, testing::_))
+        .WillRepeatedly(testing::Return(FRESH_TOKEN));
+    const std::vector<SQLRETURN> results = {SQL_SUCCESS, SQL_SUCCESS, SQL_ERROR, SQL_SUCCESS};
+    std::vector<std::string> users;  // the UID the base plugin got
+    // The mock leaves the handle disconnected, as SQLDisconnect does.
+    EXPECT_CALL(*mock_base_plugin_, Connect(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
+        .Times(4)
+        .WillRepeatedly(testing::Invoke([this, &users, &results](SQLHDBC, SQLHWND, SQLTCHAR*, SQLSMALLINT,
+                                                                 SQLSMALLINT*, SQLUSMALLINT) {
+            users.push_back(dbc_->conn_attr.at(KEY_DB_USERNAME));
+            return results.at(users.size() - 1);
+        }));
+
+    for (const SQLRETURN first : {SQL_SUCCESS, SQL_ERROR}) {
+        dbc_->conn_attr.clear();
+        EXPECT_EQ(first, DriverConnect("RDS_AUTH_TYPE=DSQL;SERVERNAME=" + DSQL_HOST + ";PWD={unused}"));
+        if (first == SQL_SUCCESS) {
+            EXPECT_FALSE(dbc_->conn_attr.contains(KEY_DB_PASSWORD));  // erased by the plugin, and not put back
+            EXPECT_FALSE(ConnectionStringHelper::IsLiteralKey(dbc_->conn_attr, KEY_DB_PASSWORD));
+        }
+        EXPECT_EQ(SQL_SUCCESS, DriverConnect("DSN=dsn-with-uid;RDS_AUTH_TYPE=DSQL;SERVERNAME=" + DSQL_HOST))
+            << (dbc_->err ? dbc_->err->error_msg : "");
+    }
+    EXPECT_EQ((std::vector<std::string>{"admin", "app_user", "admin", "app_user"}), users);
+}
+#endif  // _WIN32
+
 TEST_F(DsqlAuthPluginTest, Connect_RegionKeyOverridesHost) {
     dbc_->conn_attr.insert_or_assign(KEY_REGION, "eu-west-1");
     ExpectTokenForRegion("eu-west-1");
@@ -311,11 +391,12 @@ TEST_F(DsqlAuthPluginTest, Defaults_ServernameOnly_BecomesServer) {
     EXPECT_FALSE(conn_attr.contains("SERVERNAME"));
 }
 
-TEST_F(DsqlAuthPluginTest, Defaults_ServerAndServername_ServernameErased) {
-    std::map<std::string, std::string> conn_attr = {{"SERVER", "a.dsql.us-east-1.on.aws"},
-                                                    {"SERVERNAME", "b.example.com"}};
+// The connection string's SERVERNAME replaces a SERVER from the DSN, as USERNAME replaces UID.
+TEST_F(DsqlAuthPluginTest, Defaults_ServerAndServername_ServernameWins) {
+    std::map<std::string, std::string> conn_attr = {{"SERVER", "a.example.com"},
+                                                    {"SERVERNAME", "b.dsql.us-east-1.on.aws"}};
     DsqlAuthPlugin::ApplyConnectionDefaults(conn_attr);
-    EXPECT_EQ("a.dsql.us-east-1.on.aws", conn_attr.at(KEY_SERVER));
+    EXPECT_EQ("b.dsql.us-east-1.on.aws", conn_attr.at(KEY_SERVER));
     EXPECT_FALSE(conn_attr.contains("SERVERNAME"));
 }
 
@@ -463,6 +544,76 @@ TEST_F(DsqlAuthPluginTest, Connect_RootCertError_LogsHintOnce) {
 }
 
 namespace {
+    const std::string CLUSTER_ID = "abcdefghijklmnopqrstuvwxyz";
+    const std::string NO_REGION_ERROR =
+        "DSQL Authentication failed. Region is required when host is a cluster ID (set 'REGION')";
+
+    std::map<std::string, std::string> DsqlAttributes(const std::string& server) {
+        return {{KEY_AUTH_TYPE, VALUE_AUTH_DSQL}, {KEY_SERVER, server}};
+    }
+}  // namespace
+
+// A bare cluster ID connects to <id>.dsql.<region>.on.aws, as in the Aurora DSQL connectors.
+TEST_F(DsqlAuthPluginTest, ClusterId_ExpandsWithRegionKey) {
+    std::map<std::string, std::string> conn_attr = DsqlAttributes(CLUSTER_ID);
+    conn_attr.insert_or_assign(KEY_REGION, "eu-west-1");
+    std::string error;
+    SQL_STATE_CODE state{};
+    EXPECT_TRUE(DsqlAuthPlugin::ExpandClusterId(conn_attr, error, state));
+    EXPECT_EQ(CLUSTER_ID + ".dsql.eu-west-1.on.aws", conn_attr.at(KEY_SERVER));
+    EXPECT_EQ("", error);
+}
+
+// The connection string's SERVERNAME replaces a SERVER from the DSN, and a cluster ID in it expands.
+TEST_F(DsqlAuthPluginTest, ClusterId_ServernameReplacesServer) {
+    std::map<std::string, std::string> conn_attr = {{KEY_AUTH_TYPE, VALUE_AUTH_DSQL}, {"SERVER", "a.example.com"},
+                                                    {"SERVERNAME", CLUSTER_ID}, {KEY_REGION, "eu-west-1"}};
+    std::string error;
+    SQL_STATE_CODE state{};
+    EXPECT_TRUE(DsqlAuthPlugin::ExpandClusterId(conn_attr, error, state));
+    EXPECT_EQ(CLUSTER_ID + ".dsql.eu-west-1.on.aws", conn_attr.at(KEY_SERVER));
+    EXPECT_FALSE(conn_attr.contains("SERVERNAME"));
+    EXPECT_EQ("", error);
+}
+
+// The majority connectors' rule: no region, no endpoint. Nothing is changed.
+TEST_F(DsqlAuthPluginTest, ClusterId_NoRegion_Fails) {
+    std::map<std::string, std::string> conn_attr = DsqlAttributes(CLUSTER_ID);
+    std::string error;
+    SQL_STATE_CODE state{};
+    EXPECT_FALSE(DsqlAuthPlugin::ExpandClusterId(conn_attr, error, state));
+    EXPECT_EQ(NO_REGION_ERROR, error);
+    EXPECT_EQ(ERR_INVALID_AUTHORIZATION_SPECIFICATION, state);
+    EXPECT_EQ(CLUSTER_ID, conn_attr.at(KEY_SERVER));
+}
+
+namespace {
+    std::string InvalidRegionError(const std::string& region) {
+        return "DSQL Authentication failed. Invalid region '" + region + "' for a cluster ID host: it must be letters, "
+               "digits and hyphens, start and end with a letter or digit, and be at most 63 characters long, such as "
+               "us-east-1 (set 'REGION')";
+    }
+
+    // Not a DNS host label: a trailing hyphen, a ';' (it would end SERVER in psqlODBC's connection string), a leading
+    // hyphen.
+    const std::vector<std::string> INVALID_REGIONS = {"us-east-1-", "us-east-1;port=1", "-us-east-1"};
+}  // namespace
+
+// The region becomes a DNS label of the endpoint. One that breaks the DNS host label rule fails here, with the value,
+// instead of later as a host name or connection option error from libpq.
+TEST_F(DsqlAuthPluginTest, ClusterId_InvalidRegion_Fails) {
+    for (const std::string& region : INVALID_REGIONS) {
+        std::map<std::string, std::string> conn_attr = DsqlAttributes(CLUSTER_ID);
+        conn_attr.insert_or_assign(KEY_REGION, region);
+        std::string error;
+        SQL_STATE_CODE state{};
+        EXPECT_FALSE(DsqlAuthPlugin::ExpandClusterId(conn_attr, error, state)) << region;
+        EXPECT_EQ(InvalidRegionError(region), error) << region;
+        EXPECT_EQ(CLUSTER_ID, conn_attr.at(KEY_SERVER)) << region;
+    }
+}
+
+namespace {
     std::string OverrideWarning(const std::string& mode) {
         return "SSLmode=" + mode + " was changed to verify-full: Aurora DSQL requires TLS. Set SSLmode to verify-full, "
                "verify-ca or require.";
@@ -495,6 +646,56 @@ TEST_F(DsqlAuthPluginTest, Connect_SslModeOverridden_BaseNotSuccess_NoWarning) {
         testing::Mock::VerifyAndClearExpectations(mock_auth_provider_.get());
         testing::Mock::VerifyAndClearExpectations(mock_base_plugin_.get());
     }
+}
+
+// The compatibility plugin below reports an isolation level set before connect: the one record holds both changes,
+// the override first.
+TEST_F(DsqlAuthPluginTest, Connect_SslModeOverriddenAndIsolationChanged_ReportsBoth) {
+    dbc_->conn_attr.insert_or_assign("SSLMODE", "disable");
+    dbc_->attr_map.insert_or_assign(SQL_ATTR_TXN_ISOLATION,
+        std::make_pair(reinterpret_cast<SQLPOINTER>(static_cast<uintptr_t>(SQL_TXN_SERIALIZABLE)), 0));
+    ExpectTokenForRegion("us-west-2");
+    DsqlAuthPlugin plugin(dbc_, std::make_shared<DsqlCompatibilityPlugin>(dbc_, mock_base_plugin_),
+                          mock_auth_provider_);
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, plugin.Connect(dbc_, nullptr, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+    ASSERT_NE(nullptr, dbc_->err);
+    EXPECT_EQ(OverrideWarning("disable") + " SQL_ATTR_TXN_ISOLATION=SQL_TXN_SERIALIZABLE, set before connect, was "
+              "changed to SQL_TXN_REPEATABLE_READ: Aurora DSQL runs every transaction at REPEATABLE READ.",
+              dbc_->err->error_msg);
+}
+
+// With OTHER_AUTH a mode psqlODBC runs, in any form or under either keyword, stays exactly as set, pqopt included, and
+// no text is returned.
+TEST_F(DsqlAuthPluginTest, TlsDefaults_OtherAuth_KeepsAModePsqlodbcRuns) {
+    for (const auto& [key, mode] : std::vector<std::pair<std::string, std::string>>{
+             {"SSLMODE", "allow"}, {"SSLMODE", "prefer"}, {"SSLMODE", "require"}, {"SSLMODE", "r"},
+             {"SSLMODE", "verify-ca"}, {"SSLMODE", "verify-full"}, {"CA", "a"}, {"CA", "p"}, {"CA", "vf"},}) {
+        std::map<std::string, std::string> conn_attr = {{key, mode}, {"PQOPT", "{application_name=billing}"}};
+        const std::map<std::string, std::string> before = conn_attr;
+        EXPECT_EQ("", DsqlAuthPlugin::ApplyTlsDefaults(conn_attr, DsqlAuthPlugin::TlsPolicy::OTHER_AUTH, "system"))
+            << key << "=" << mode;
+        EXPECT_EQ(before, conn_attr) << key << "=" << mode;
+    }
+}
+
+// With OTHER_AUTH only a mode psqlODBC would run as disable changes: a mode name in another case is lowercased with no
+// text, and anything else becomes verify-full with the 01S02 text, or none when no mode was set.
+TEST_F(DsqlAuthPluginTest, TlsDefaults_OtherAuth_RaisesAModePsqlodbcRunsAsDisable) {
+    for (const auto& [requested, expected, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"disable", "verify-full", OverrideWarning("disable")},
+             {"on", "verify-full", OverrideWarning("on")},
+             {"Prefer", "prefer", ""},
+             {"Require", "require", ""},
+             {"VERIFY-FULL", "verify-full", ""},}) {
+        std::map<std::string, std::string> conn_attr = {{"SSLMODE", requested}};
+        EXPECT_EQ(text, DsqlAuthPlugin::ApplyTlsDefaults(conn_attr, DsqlAuthPlugin::TlsPolicy::OTHER_AUTH, "system"))
+            << requested;
+        EXPECT_EQ(expected, conn_attr.at("SSLMODE")) << requested;
+    }
+    std::map<std::string, std::string> unset;
+    EXPECT_EQ("", DsqlAuthPlugin::ApplyTlsDefaults(unset, DsqlAuthPlugin::TlsPolicy::OTHER_AUTH, "system"));
+    EXPECT_EQ("verify-full", unset.at("SSLMODE"));
+    EXPECT_EQ("sslrootcert=system application_name=" + EXPECTED_APP_NAME, unset.at("PQOPT"));
 }
 
 // Only the three kept modes get no warning; psqlODBC's short forms of the others (d, a, p) are replaced too.

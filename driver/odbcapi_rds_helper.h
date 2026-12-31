@@ -17,6 +17,8 @@
 
 #include "driver.h"
 
+#include <optional>
+
 SQLRETURN RDS_ProcessLibRes(
     SQLSMALLINT         HandleType,
     SQLHANDLE           InputHandle,
@@ -396,7 +398,9 @@ SQLRETURN RDS_SQLTables(
     SQLTCHAR *     TableType,
     SQLSMALLINT    NameLength4);
 
-SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str);
+// For an Aurora DSQL connect, conn_attr_as_set (when given) gets conn_attr as it was before the connect changed it.
+SQLRETURN RDS_InitializeConnection(DBC* dbc, const std::string& conn_str,
+    std::optional<std::map<std::string, std::string>>* conn_attr_as_set = nullptr);
 
 ENV* RDS_GetEnvFromHandle(SQLSMALLINT handle_type, SQLHANDLE handle);
 

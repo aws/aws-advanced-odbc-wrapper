@@ -213,6 +213,15 @@ TEST_F(PluginServiceTest, InitDialect_DatabaseDialect) {
          {KEY_DATABASE_DIALECT, VALUE_DB_DIALECT_AURORA_POSTGRESQL}})->GetDialectType());
 }
 
+// psqlODBC connects to SERVERNAME when it's set, so the Aurora DSQL endpoint is looked for there.
+TEST_F(PluginServiceTest, InitDialect_ServernameIsTheHost) {
+    EXPECT_EQ(DatabaseDialectType::AURORA_POSTGRESQL, PluginService::InitDialect({{KEY_SERVER, DSQL_HOST},
+        {ALIAS_KEY_SERVER_1, "database-test-name.cluster-XYZ.us-east-2.rds.amazonaws.com"},
+        {KEY_DRIVER, PSQLODBC_PATH}})->GetDialectType());
+    EXPECT_EQ(DatabaseDialectType::AURORA_DSQL, PluginService::InitDialect({{KEY_SERVER, "other.example.com"},
+        {ALIAS_KEY_SERVER_1, DSQL_HOST}, {KEY_DRIVER, PSQLODBC_PATH}})->GetDialectType());
+}
+
 TEST_F(PluginServiceTest, InitDialect_PsqlodbcAuroraHost_Unchanged) {
     const std::map<std::string, std::string> conn_info = {
         {KEY_SERVER, "database-test-name.cluster-XYZ.us-east-2.rds.amazonaws.com"},
