@@ -36,6 +36,8 @@ In the Windows DSN setup dialog, the settings are on the **Connection Lifetime**
 | Connection Lifetime (ms)   | `CONNECTION_LIFETIME_MS`     | How long, in milliseconds, a physical connection is used before the plugin acts on it. Required when the plugin is enabled. An integer from `1` to `2147483647`; any other value fails the connection with SQLSTATE `01S00`. | nil           | `1800000`    |
 | Action at End of Lifetime  | `CONNECTION_LIFETIME_ACTION` | What the plugin does with a connection that reached its lifetime: `RECONNECT` replaces it with a new connection, `CLOSE` closes it. Not case sensitive; any other value fails the connection with SQLSTATE `01S00`.            | `RECONNECT`   | `CLOSE`      |
 
+`MAX_CONNECTION_LIFETIME` is a different option, for Amazon Aurora DSQL only. It reports a connection that reached its age as dead, so that a driver manager's pool replaces it, and never closes or replaces the connection itself. See [60-Minute Connection Limit](../SupportForAuroraDSQL.md#60-minute-connection-limit).
+
 ### How the Lifetime Is Measured
 
 The lifetime of a connection starts when the wrapper starts opening it, and the plugin compares its age with `CONNECTION_LIFETIME_MS` before each statement; a connection exactly `CONNECTION_LIFETIME_MS` old has reached it. A connection that the plugin or the [Failover Plugin](./failover-plugin.md) opens to replace another one starts a new lifetime, as does a connection that the application opens on the same handle after `SQLDisconnect`. The age counts time the computer spends asleep.
@@ -82,7 +84,7 @@ psqlODBC and MySQL Connector/ODBC have no option that limits how long a connecti
 
 ### Plugin Order
 
-When a statement runs, the [Blue Green Plugin](./blue-green-plugin.md), the [Custom Endpoint Plugin](./custom-endpoint-plugin.md), the read/write splitting plugins and the [Aurora Initial Connection Strategy Plugin](./aurora-initial-connection-strategy-plugin.md) see it before this plugin does, and the [Failover Plugin](./failover-plugin.md) sees it after:
+When a statement runs, the [OCC Retry Plugin](./occ-retry-plugin.md), the [Blue Green Plugin](./blue-green-plugin.md), the [Custom Endpoint Plugin](./custom-endpoint-plugin.md), the read/write splitting plugins and the [Aurora Initial Connection Strategy Plugin](./aurora-initial-connection-strategy-plugin.md) see it before this plugin does, and the [Failover Plugin](./failover-plugin.md) sees it after:
 
 - The errors the plugin returns never start a failover, and a connection the Failover Plugin opens starts a new lifetime.
 - The plugin checks the connection the read/write splitting plugins chose for the statement.
