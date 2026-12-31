@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Recognition of Aurora data group endpoints and Aurora DB cluster group routing endpoints, both in preview. The IAM, ADFS, Okta and AWS IAM Identity Center Authentication Plugins now parse the AWS region from these host names, so `REGION` is no longer required with them. Plugins that rely on the cluster topology are not compatible with these endpoints, and IAM database authentication is not available yet at the routing endpoint. See [Aurora Data Groups and DB Cluster Groups](https://github.com/aws/aws-advanced-odbc-wrapper/blob/main/docs/using-the-aws-odbc-wrapper/using-the-aws-odbc-wrapper.md#aurora-data-groups-and-db-cluster-groups-preview)
+
 ### Changed
 
 - **Breaking:** Connection strings are now parsed according to the ODBC connection string grammar. A value enclosed in curly braces may contain `;` and `=`, and a literal `}` inside it is written `}}`. Values passed on to the underlying driver keep the braces the application wrote, as before. A connection string passed to `SQLDriverConnect` with an unclosed brace, or with text between a closing brace and the next `;`, is now rejected with SQLSTATE `08001`. See [Connection String Values Containing Special Characters](https://github.com/aws/aws-advanced-odbc-wrapper/blob/main/docs/using-the-aws-odbc-wrapper/using-the-aws-odbc-wrapper.md#connection-string-values-containing-special-characters)

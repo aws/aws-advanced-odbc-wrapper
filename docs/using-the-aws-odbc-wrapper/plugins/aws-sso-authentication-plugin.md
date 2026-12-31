@@ -46,6 +46,9 @@ The access token, refresh token, and client registration are cached in a driver-
 > [!NOTE]\
 > `SSO_REGION` and `REGION` are independent, so the IAM Identity Center instance does not have to be in the same region as the database. `SSO_REGION` is only used to reach the IAM Identity Center endpoints during sign-in, while `REGION` is the region the RDS IAM authentication token is signed for. When the two regions differ, set `REGION` (or use a database endpoint the region can be derived from) so the token is signed for the database's region. A token signed for the wrong region is rejected by the database.
 
+> [!NOTE]\
+> The region can also be derived from an [Aurora data group endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-endpoints.html). IAM database authentication, which this plugin uses to sign in, is not available yet at an Aurora DB cluster group routing endpoint. See [Aurora Data Groups and DB Cluster Groups](../using-the-aws-odbc-wrapper.md#aurora-data-groups-and-db-cluster-groups-preview).
+
 > [!WARNING]\
 > When using AWS SSO authentication, connections to the database must have SSL enabled. Please refer to the underlying driver's specifications to enable this.
 

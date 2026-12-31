@@ -43,6 +43,42 @@ When choosing a driver, also confirm your `SSLMode`/TLS settings: IAM authentica
 
 It is possible to use the AWS Advanced ODBC Wrapper with plain RDS databases, but individual features may or may not be compatible. For example, failover handling is not compatible with plain RDS databases and the relevant plugins must be disabled. Plugins can be enabled or disabled when specifying the DSN or connection string. Plugin compatibility can be verified in the [plugins table](#list-of-available-plugins).
 
+## Aurora Data Groups and DB Cluster Groups (preview)
+
+[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [database cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. The wrapper recognizes their endpoints in `SERVER`:
+
+| Endpoint                                                                                                                                | Format                                                                      |
+|-----------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------|
+| [Data group endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-endpoints.html), writer           | `<data-group-endpoint-name>.<XYZ>.data-group.<region>.rds.amazonaws.com`    |
+| Data group endpoint, reader                                                                                                             | `<data-group-endpoint-name>.ro-<XYZ>.data-group.<region>.rds.amazonaws.com` |
+| [DB cluster group routing endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connecting.html) | `<cluster-group-name>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com` |
+
+The wrapper also recognizes `<cluster-group-name>.ro-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com`, but at preview a DB cluster group has only the `rw-` routing endpoint.
+
+Neither endpoint leads to a fixed set of DB instances:
+
+- A data group writer endpoint connects like the cluster endpoint of the DB cluster that holds the data group, and a reader endpoint like its reader endpoint. Both follow the data group when it [moves to another DB cluster](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-moving.html). The move ends every open session in the data group's databases with SQLSTATE `57P01`, so reconnect through the data group endpoint.
+- A DB cluster group routing endpoint leads to an AWS-managed routing layer, not to a DB instance. The routing layer sends each routed statement to the writer of the member cluster that holds its data.
+
+### Plugins
+
+Plugins that rely on the topology of a DB cluster are not compatible with either endpoint. Behind a data group endpoint, the topology is that of the DB cluster that holds the data group when the connection opens, and its DB instances no longer reach the data group after a move. Behind a routing endpoint, there is no DB instance topology at all. Leave these plugins disabled, as they are by default:
+
+- [Failover Plugin](./plugins/failover-plugin.md) (`ENABLE_CLUSTER_FAILOVER`)
+- [Read/Write Splitting Plugin](./plugins/read-write-splitting-plugin.md) (`ENABLE_RW_SPLIT`)
+- [Custom Endpoint Plugin](./plugins/custom-endpoint-plugin.md) (`ENABLE_CUSTOM_ENDPOINT`), which applies only to Aurora custom endpoints
+- [Blue Green Plugin](./plugins/blue-green-plugin.md) (`ENABLE_BLUE_GREEN`)
+- [Limitless Plugin](./plugins/limitless-plugin.md) (`ENABLE_LIMITLESS`), which applies only to Aurora Limitless DB shard group endpoints
+
+The [Aurora Initial Connection Strategy Plugin](./plugins/aurora-initial-connection-strategy-plugin.md) does nothing for these endpoints, because it acts only on Aurora cluster endpoints. The [Simple Read/Write Splitting Plugin](./plugins/simple-read-write-splitting-plugin.md) doesn't use the topology: it switches between the endpoints set in `SRW_WRITE_ENDPOINT` and `SRW_READ_ENDPOINT`. At preview, a DB cluster group has no reader routing endpoint to switch to.
+
+### Authentication
+
+- The [IAM](./plugins/iam-authentication-plugin.md), [ADFS](./plugins/adfs-authentication-plugin.md), [Okta](./plugins/okta-authentication-plugin.md) and [AWS IAM Identity Center (SSO)](./plugins/aws-sso-authentication-plugin.md) Authentication Plugins parse the AWS region from these host names, as they do from other Aurora endpoints, so `REGION` isn't required. Unless `IAM_HOST` is set, they generate the token for the data group endpoint host name in `SERVER`, which is the host name Aurora expects.
+- IAM database authentication isn't available yet at the routing endpoint, where router users sign in with a password, so these plugins can't sign in there. Use the [Secrets Manager Plugin](./plugins/secrets-manager-plugin.md) or `UID` and `PWD` at the routing endpoint, or connect to a member cluster's own endpoints to use IAM database authentication. See [IAM database authentication](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html#databaseclustergroups-iam-db-auth).
+
+For the TLS, character set and client encoding settings that the routing endpoint requires of the underlying driver, see [Drivers, ORMs, and tools](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-drivers-orms.html).
+
 ## ODBC Compliance
 
 The AWS Advanced ODBC Wrapper is compliant with the Microsoft ODBC 3.8 specification, ensuring compatibility with existing applications. Internally, the ODBC Wrapper will compute any plugin functionality before loading and passing the actual calls to an underlying driver.

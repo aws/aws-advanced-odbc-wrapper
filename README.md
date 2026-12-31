@@ -50,6 +50,10 @@ The [IAM Authentication](./docs/using-the-aws-odbc-wrapper/plugins/iam-authentic
 
 For IAM-based authentication against Aurora MySQL, use [MariaDB Connector/ODBC](https://mariadb.com/downloads/connectors/connectors-data-access/odbc-connector/) as the underlying driver instead, or use the [AWS Secrets Manager plugin](./docs/using-the-aws-odbc-wrapper/plugins/secrets-manager-plugin.md). See [Underlying Driver Compatibility](./docs/using-the-aws-odbc-wrapper/using-the-aws-odbc-wrapper.md#underlying-driver-compatibility) for the full tested-driver matrix.
 
+#### Aurora Data Groups and DB Cluster Groups (preview)
+
+Aurora data group endpoints and DB cluster group routing endpoints do not lead to a fixed set of DB instances, so plugins that rely on the cluster topology, such as the Failover and Read/Write Splitting Plugins, are not compatible with them. IAM database authentication is not available yet at the routing endpoint. See [Aurora Data Groups and DB Cluster Groups](./docs/using-the-aws-odbc-wrapper/using-the-aws-odbc-wrapper.md#aurora-data-groups-and-db-cluster-groups-preview).
+
 ## Getting Help & Opening Issues
 
 If you encounter a bug with the AWS Advanced ODBC Wrapper, we would like to hear about it. Please search the [existing issues](https://github.com/aws/aws-advanced-odbc-wrapper/issues) to see if others are also experiencing the issue before reporting the problem in a new issue. GitHub issues are intended for bug reports and feature requests.
