@@ -68,26 +68,34 @@ BlueGreenStatusProvider::BlueGreenStatusProvider(
 }
 
 BlueGreenStatusProvider::~BlueGreenStatusProvider() {
-    const std::lock_guard monitor_lock(this->monitor_mutex_);
-    const std::shared_ptr<BlueGreenMonitor> source_monitor = this->monitors_[BlueGreenRole::SOURCE];
-    const std::shared_ptr<BlueGreenMonitor> target_monitor = this->monitors_[BlueGreenRole::TARGET];
-    if (source_monitor != nullptr) {
-        source_monitor->Stop();
-        this->monitors_[BlueGreenRole::SOURCE] = nullptr;
+    // Declared outside the lock so threads are joined after mutex is released.
+    std::shared_ptr<std::thread> reset_thread;
+    std::shared_ptr<BlueGreenMonitor> source_monitor;
+    std::shared_ptr<BlueGreenMonitor> target_monitor;
+    {
+        const std::lock_guard monitor_lock(this->monitor_mutex_);
+        source_monitor = std::move(this->monitors_[BlueGreenRole::SOURCE]);
+        target_monitor = std::move(this->monitors_[BlueGreenRole::TARGET]);
+        if (source_monitor != nullptr) {
+            source_monitor->Stop();
+        }
+        if (target_monitor != nullptr) {
+            target_monitor->Stop();
+        }
+        pending_restart_ = false;
+        stopped_ = true;
+        reset_thread = std::move(reset_monitoring_thread_);
     }
-    if (target_monitor != nullptr) {
-        target_monitor->Stop();
-        this->monitors_[BlueGreenRole::TARGET] = nullptr;
-    }
-    pending_restart_ = false;
-    if (reset_monitoring_thread_ != nullptr) {
-        reset_monitoring_thread_->join();
-        reset_monitoring_thread_ = nullptr;
+    if (reset_thread != nullptr && reset_thread->joinable()) {
+        reset_thread->join();
     }
 }
 
 void BlueGreenStatusProvider::InitMonitoring() {
     const std::lock_guard monitor_lock(this->monitor_mutex_);
+    if (stopped_) {
+        return;
+    }
     if (monitors_[BlueGreenRole::SOURCE] && monitors_[BlueGreenRole::TARGET]) {
         return;
     }
@@ -872,8 +880,9 @@ void BlueGreenStatusProvider::ResetContextWhenCompleted() {
         << "\n\tActive Switchover: "  << (has_active_switchover ? "true" : "false");
 
     if (switchover_complete && has_active_switchover) {
+        LOG(INFO) << "Context reset requested";
+        std::shared_ptr<std::thread> reset_thread;
         {
-            LOG(INFO) << "Context reset requested";
             const std::lock_guard monitor_lock(this->monitor_mutex_);
             const std::shared_ptr<BlueGreenMonitor> source_monitor = this->monitors_[BlueGreenRole::SOURCE];
             const std::shared_ptr<BlueGreenMonitor> target_monitor = this->monitors_[BlueGreenRole::TARGET];
@@ -883,19 +892,22 @@ void BlueGreenStatusProvider::ResetContextWhenCompleted() {
             if (target_monitor != nullptr) {
                 target_monitor->Stop();
             }
-
-            if (!pending_restart_) {
-                LOG(INFO) << "Monitor reset pending";
-                pending_restart_ = true;
-                if (reset_monitoring_thread_ != nullptr && reset_monitoring_thread_) {
-                    reset_monitoring_thread_->join();
-                    reset_monitoring_thread_ = nullptr;
-                }
-                reset_monitoring_thread_ = std::make_shared<std::thread>([this] {
-                    RunGuarded("Blue/Green reset monitoring thread", [this] { this->ResetContext(); });
-                });
+            if (pending_restart_ || stopped_) {
+                return;
             }
+            LOG(INFO) << "Monitor reset pending";
+            pending_restart_ = true;
+            reset_thread = std::move(reset_monitoring_thread_);
         }
+        if (reset_thread != nullptr && reset_thread->joinable()) {
+            reset_thread->join();
+        }
+        const std::lock_guard monitor_lock(this->monitor_mutex_);
+        if (stopped_) {
+            return;
+        }
+        reset_monitoring_thread_ =
+            std::make_shared<std::thread>([this] { RunGuarded("Blue/Green reset monitoring thread", [this] { this->ResetContext(); }); });
     }
 }
 

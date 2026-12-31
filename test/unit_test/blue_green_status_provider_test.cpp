@@ -12,14 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <gtest/gtest.h>
-
+#include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 
 #include "../../driver/plugin/blue_green/blue_green_interim_status.h"
 #include "../../driver/plugin/blue_green/blue_green_phase.h"
@@ -27,6 +32,7 @@
 #include "../../driver/plugin/blue_green/blue_green_status.h"
 #include "../../driver/plugin/blue_green/blue_green_status_provider.h"
 #include "../../driver/util/concurrent_map.h"
+#include "common_mock_objects.h"
 
 namespace {
     const std::string BG_ID = "bgd-unit-test";
@@ -44,6 +50,12 @@ namespace {
     public:
         using BlueGreenStatusProvider::BlueGreenStatusProvider;
         using BlueGreenStatusProvider::PrepareStatus;
+        using BlueGreenStatusProvider::monitor_mutex_;
+        using BlueGreenStatusProvider::pending_restart_;
+        using BlueGreenStatusProvider::reset_monitoring_thread_;
+        using BlueGreenStatusProvider::stopped_;
+        using BlueGreenStatusProvider::ResetContext;
+        using BlueGreenStatusProvider::monitors_;
     };
 
     BlueGreenInterimStatus MakeStatus(BlueGreenPhase phase, const std::string& writer_host,
@@ -109,4 +121,49 @@ TEST_F(BlueGreenStatusProviderTest, NoMappingUntilBothRolesReport) {
     provider_.PrepareStatus(BlueGreenRole::SOURCE, MakeStatus(BlueGreenPhase::POST, BLUE_HOST, BLUE_CLUSTER_HOST, BLUE_IP));
 
     EXPECT_TRUE(CachedStatus().GetCorrespondingNodes().empty());
+}
+
+// A reset thread that is still running needs monitor_mutex_ before it can finish (ResetContext locks it after its
+// wait loop). The destructor must not hold that lock while it joins the thread, or SQLFreeHandle never returns.
+TEST_F(BlueGreenStatusProviderTest, DestructorReleasesLockBeforeJoiningResetThread) {
+    auto provider = std::make_unique<TestBlueGreenStatusProvider>(
+        nullptr, std::map<std::string, std::string>{}, status_cache_, BG_ID, "db");
+    TestBlueGreenStatusProvider* raw = provider.get();
+    std::atomic<bool> got_lock = false;
+
+    // Fake reset thread that tries to grab the lock when destructor is called (pending_restart_ = false).
+    raw->pending_restart_ = true;
+    raw->reset_monitoring_thread_ = std::make_shared<std::thread>([raw, &got_lock] {
+        while (raw->pending_restart_) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (raw->monitor_mutex_.try_lock()) {
+                // Got the lock, so destructor released it before joining.
+                raw->monitor_mutex_.unlock();
+                got_lock = true;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+
+    provider.reset();  // Runs the destructor, pending_restart_ is set to false and joins reset thread
+    EXPECT_TRUE(got_lock) << "Lock could not get acquired in reset thread.";
+}
+
+TEST_F(BlueGreenStatusProviderTest, ResetContext_DoesNotStartThreadsAfterStop) {
+    const auto plugin_service = std::make_shared<testing::NiceMock<MockPluginService>>();
+    // InitMonitoring calls this before creating a monitor, so throw error if it enters the function.
+    EXPECT_CALL(*plugin_service, GetCurrentHostInfo())
+        .WillRepeatedly(testing::Throw(std::runtime_error("monitors started after stop")));
+    TestBlueGreenStatusProvider provider{plugin_service, {}, status_cache_, BG_ID, "db"};
+    provider.pending_restart_ = true;
+    provider.stopped_ = true;
+
+    EXPECT_NO_THROW(provider.ResetContext());
+
+    EXPECT_EQ(nullptr, provider.monitors_[BlueGreenRole::SOURCE]);
+    EXPECT_EQ(nullptr, provider.monitors_[BlueGreenRole::TARGET]);
 }
