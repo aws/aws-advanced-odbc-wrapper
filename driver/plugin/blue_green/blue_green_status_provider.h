@@ -92,7 +92,10 @@ protected:
     void LogCurrentContext();
     std::mutex monitor_mutex_;
     std::atomic<bool> pending_restart_ = false;
+    // Set by the destructor to prevent threads from starting afterwards.
+    bool stopped_{false};
     std::shared_ptr<std::thread> reset_monitoring_thread_ = nullptr;
+    std::shared_ptr<BlueGreenMonitor> monitors_[2];
 
 private:
     std::mutex process_lock_guard_;
@@ -108,8 +111,6 @@ private:
     bool blue_dns_update_completed_{false};
     bool green_dns_removed_{false};
     bool green_topology_changed_{false};
-    // Set by the destructor to prevent threads from starting afterwards.
-    bool stopped_{false};
     std::atomic<bool> monitor_reset_on_in_progress_completed_{false};
     std::atomic<bool> monitor_reset_on_topology_completed_{false};
     std::atomic<bool> all_green_nodes_changed_{false};
@@ -117,7 +118,6 @@ private:
     std::chrono::steady_clock::time_point post_status_end_time_;
     std::chrono::milliseconds switchover_timeout_ms_;
 
-    std::shared_ptr<BlueGreenMonitor> monitors_[2];
     std::unordered_map<BlueGreenIntervalRate, std::chrono::milliseconds> check_interval_map_;
     int32_t interim_status_hashes_[2] = {0, 0};
     int32_t last_context_hash_;

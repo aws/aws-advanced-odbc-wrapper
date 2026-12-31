@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <gtest/gtest.h>
-
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -25,12 +23,16 @@
 #include <thread>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include "../../driver/plugin/blue_green/blue_green_interim_status.h"
 #include "../../driver/plugin/blue_green/blue_green_phase.h"
 #include "../../driver/plugin/blue_green/blue_green_role.h"
 #include "../../driver/plugin/blue_green/blue_green_status.h"
 #include "../../driver/plugin/blue_green/blue_green_status_provider.h"
 #include "../../driver/util/concurrent_map.h"
+#include "common_mock_objects.h"
 
 namespace {
     const std::string BG_ID = "bgd-unit-test";
@@ -51,6 +53,9 @@ namespace {
         using BlueGreenStatusProvider::monitor_mutex_;
         using BlueGreenStatusProvider::pending_restart_;
         using BlueGreenStatusProvider::reset_monitoring_thread_;
+        using BlueGreenStatusProvider::stopped_;
+        using BlueGreenStatusProvider::ResetContext;
+        using BlueGreenStatusProvider::monitors_;
     };
 
     BlueGreenInterimStatus MakeStatus(BlueGreenPhase phase, const std::string& writer_host,
@@ -145,5 +150,20 @@ TEST_F(BlueGreenStatusProviderTest, DestructorReleasesLockBeforeJoiningResetThre
     });
 
     provider.reset();  // Runs the destructor, pending_restart_ is set to false and joins reset thread
-    EXPECT_TRUE(got_lock);
+    EXPECT_TRUE(got_lock) << "Lock could not get acquired in reset thread.";
+}
+
+TEST_F(BlueGreenStatusProviderTest, ResetContext_DoesNotStartThreadsAfterStop) {
+    const auto plugin_service = std::make_shared<testing::NiceMock<MockPluginService>>();
+    // InitMonitoring calls this before creating a monitor, so throw error if it enters the function.
+    EXPECT_CALL(*plugin_service, GetCurrentHostInfo())
+        .WillRepeatedly(testing::Throw(std::runtime_error("monitors started after stop")));
+    TestBlueGreenStatusProvider provider{plugin_service, {}, status_cache_, BG_ID, "db"};
+    provider.pending_restart_ = true;
+    provider.stopped_ = true;
+
+    EXPECT_NO_THROW(provider.ResetContext());
+
+    EXPECT_EQ(nullptr, provider.monitors_[BlueGreenRole::SOURCE]);
+    EXPECT_EQ(nullptr, provider.monitors_[BlueGreenRole::TARGET]);
 }

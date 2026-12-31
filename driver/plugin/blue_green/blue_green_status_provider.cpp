@@ -93,6 +93,9 @@ BlueGreenStatusProvider::~BlueGreenStatusProvider() {
 
 void BlueGreenStatusProvider::InitMonitoring() {
     const std::lock_guard monitor_lock(this->monitor_mutex_);
+    if (stopped_) {
+        return;
+    }
     if (monitors_[BlueGreenRole::SOURCE] && monitors_[BlueGreenRole::TARGET]) {
         return;
     }
@@ -889,7 +892,7 @@ void BlueGreenStatusProvider::ResetContextWhenCompleted() {
             if (target_monitor != nullptr) {
                 target_monitor->Stop();
             }
-            if (pending_restart_) {
+            if (pending_restart_ || stopped_) {
                 return;
             }
             LOG(INFO) << "Monitor reset pending";
