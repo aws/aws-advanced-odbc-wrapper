@@ -149,6 +149,55 @@ SQLRETURN AbstractReadWriteSplittingPlugin::Execute(SQLHSTMT StatementHandle, SQ
     return ret;
 }
 
+SQLRETURN AbstractReadWriteSplittingPlugin::SetConnectAttr(
+    SQLHDBC        ConnectionHandle,
+    SQLINTEGER     Attribute,
+    SQLPOINTER     ValuePtr,
+    SQLINTEGER     StringLength)
+{
+    const SQLRETURN ret = SetConnectAttrNext(ConnectionHandle, Attribute, ValuePtr, StringLength);
+    if (Attribute != SQL_ATTR_ACCESS_MODE || !SQL_SUCCEEDED(ret)) {
+        return ret;
+    }
+
+    // Only the access mode values defined by ODBC are meaningful
+    const auto mode = static_cast<SQLUINTEGER>(reinterpret_cast<uintptr_t>(ValuePtr));
+    if (mode != SQL_MODE_READ_ONLY && mode != SQL_MODE_READ_WRITE) {
+        return ret;
+    }
+    const bool read_only = mode == SQL_MODE_READ_ONLY;
+
+    HostInfo curr_host;
+    if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
+        curr_host = service->GetCurrentHostInfo();
+    }
+    if (!this->plugin_head_) {
+        this->plugin_head_ = dbc_->plugin_head;
+    }
+    this->current_connection_ = dbc_->wrapped_dbc;
+    if (!this->current_connection_ || dbc_->conn_status != CONN_CONNECTED) {
+        // Not connected, the attribute is tracked and applied on the next connect
+        return ret;
+    }
+
+    const std::lock_guard<std::recursive_mutex> lock_guard(lock_);
+    last_switch_error_.reset();
+    annotate_statements_ = false;
+    const SQLRETURN switch_ret = SwitchConnectionIfRequired(read_only, curr_host);
+    annotate_statements_ = true;
+    if (!SQL_SUCCEEDED(switch_ret)) {
+        ClearError(dbc_);
+        if (last_switch_error_) {
+            dbc_->err = std::make_unique<ErrInfo>(last_switch_error_->first, last_switch_error_->second);
+        } else {
+            dbc_->err = std::make_unique<ErrInfo>("Unable to switch connection for SQL_ATTR_ACCESS_MODE",
+                read_only ? ERR_RW_READER_SWITCH_FAILED : ERR_RW_WRITER_SWITCH_FAILED);
+        }
+        return SQL_ERROR;
+    }
+    return ret;
+}
+
 void AbstractReadWriteSplittingPlugin::UpdateInternalConnectionInfo() {
     HostInfo current_host;
     if (const std::shared_ptr<PluginService> service = plugin_service_.lock()) {
@@ -271,8 +320,7 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToWriterConnection(const HostI
     if (!this->writer_connection_ || odbc_helper_->IsClosed(this->writer_connection_)) {
         ret = InitializeWriterConnection();
     } else {
-        SwitchCurrentConnectionTo(this->writer_connection_, this->writer_host_info_);
-        ret = SQL_SUCCESS;
+        ret = SwitchCurrentConnectionTo(this->writer_connection_, this->writer_host_info_);
     }
 
     if (SQL_SUCCEEDED(ret)) {
@@ -283,15 +331,20 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToWriterConnection(const HostI
     return ret;
 }
 
-void AbstractReadWriteSplittingPlugin::SwitchCurrentConnectionTo(DBC* new_conn, const HostInfo &new_host) {
+SQLRETURN AbstractReadWriteSplittingPlugin::SwitchCurrentConnectionTo(DBC* new_conn, const HostInfo &new_host) {
     const SQLHDBC new_conn_wrapped = new_conn->wrapped_dbc;
 
     if (new_conn->wrapped_dbc == current_connection_) {
-        return;
+        return SQL_SUCCESS;
     }
 
     // Hold DBC lock across the whole swap so a concurrent Execute never sees the old handle
     const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc_->lock);
+
+    // Before anything is torn down, so a failure leaves the application on the connection it has
+    if (!SQL_SUCCEEDED(ApplyHandleAttributes(new_conn_wrapped))) {
+        return SQL_ERROR;
+    }
 
     if (current_connection_ != nullptr) {
         // Null out underlying statements, they can be reallocated in the default plugin using the new connection.
@@ -358,6 +411,7 @@ void AbstractReadWriteSplittingPlugin::SwitchCurrentConnectionTo(DBC* new_conn, 
         service->SetCurrentHostInfo(new_host);
     }
     LOG(INFO) << "Switched underlying connection.";
+    return SQL_SUCCESS;
 }
 
 SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToReaderConnection(const HostInfo &current_host) {
@@ -373,9 +427,10 @@ SQLRETURN AbstractReadWriteSplittingPlugin::SwitchToReaderConnection(const HostI
     if (reader_conn == nullptr || odbc_helper_->IsClosed(reader_conn)) {
         ret = InitializeReaderConnection();
     } else {
-        SwitchCurrentConnectionTo(reader_conn, reader_host_info_);
-        LOG(INFO) << "Switched from a writer to a reader host. New reader host: '" << reader_host_info_.GetHost() << "'";
-        ret = SQL_SUCCESS;
+        ret = SwitchCurrentConnectionTo(reader_conn, reader_host_info_);
+        if (SQL_SUCCEEDED(ret)) {
+            LOG(INFO) << "Switched from a writer to a reader host. New reader host: '" << reader_host_info_.GetHost() << "'";
+        }
     }
 
     return ret;
@@ -452,8 +507,38 @@ DBC* AbstractReadWriteSplittingPlugin::GetCurrentReaderConn() {
     return reader_cache_item_.value;
 }
 
+SQLRETURN AbstractReadWriteSplittingPlugin::ApplyHandleAttributes(SQLHDBC wrapped) {
+    if (!wrapped) {
+        return SQL_SUCCESS;
+    }
+    // The connection a switch moves to is not the one the application set its attributes on, such as autocommit
+    // and the access mode. String values are skipped: the application may have freed them since. The timeouts
+    // only matter while connecting.
+    for (const auto& [key, val] : dbc_->attr_map) {
+        if (OdbcHelper::IsStringConnectAttr(key) || key == SQL_ATTR_LOGIN_TIMEOUT || key == SQL_ATTR_CONNECTION_TIMEOUT) {
+            continue;
+        }
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetConnectAttr>(
+            dbc_->env->driver_lib_loader, RdsFuncNames::SetConnectAttr, wrapped, key, val.first, val.second);
+        if (!SQL_SUCCEEDED(res.fn_result)) {
+            // Moving on without it could leave the application in another mode, such as autocommit
+            SetStmtError("Unable to apply connection attribute " + std::to_string(key) + " to the new connection.",
+                ERR_RW_SWITCH_FAILED);
+            return SQL_ERROR;
+        }
+    }
+    return SQL_SUCCESS;
+}
+
 void AbstractReadWriteSplittingPlugin::SetStmtError(const std::string &msg, SQL_STATE_CODE state) {
     LOG(ERROR) << msg;
+    // The first cause wins: callers add a general message after the specific one
+    if (!last_switch_error_) {
+        last_switch_error_ = std::make_pair(msg, state);
+    }
+    if (!annotate_statements_) {
+        return;
+    }
     const std::lock_guard<std::recursive_mutex> lock_guard_dbc(dbc_->lock);
     for (STMT* stmt : dbc_->stmt_list) {
         const std::lock_guard<std::recursive_mutex> lock_guard_stmt(stmt->lock);

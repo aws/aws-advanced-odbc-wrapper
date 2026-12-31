@@ -20,6 +20,10 @@
 #include "../../util/sliding_cache_map.h"
 #include "../base_plugin.h"
 
+#include <optional>
+#include <string>
+#include <utility>
+
 class AbstractReadWriteSplittingPlugin : public BasePlugin {
 public:
     explicit AbstractReadWriteSplittingPlugin(DBC* dbc);
@@ -31,6 +35,12 @@ public:
         SQLTCHAR *     StatementText = nullptr,
         SQLINTEGER     TextLength = -1) override;
 
+    SQLRETURN SetConnectAttr(
+        SQLHDBC        ConnectionHandle,
+        SQLINTEGER     Attribute,
+        SQLPOINTER     ValuePtr,
+        SQLINTEGER     StringLength) override;
+
     void ReleaseResources() override;
 
     void UpdateInternalConnectionInfo();
@@ -41,7 +51,8 @@ public:
 
     SQLRETURN SwitchConnectionIfRequired(bool read_only, const HostInfo &current_host);
 
-    void SwitchCurrentConnectionTo(DBC *new_conn, const HostInfo &new_host);
+    // Fails, leaving the current connection in place, if the handle's attributes can't be applied to the new one.
+    SQLRETURN SwitchCurrentConnectionTo(DBC *new_conn, const HostInfo &new_host);
 
     SQLRETURN SwitchToWriterConnection(const HostInfo &current_host);
 
@@ -63,6 +74,9 @@ public:
     DBC *GetCurrentReaderConn();
 
     void SetStmtError(const std::string &msg, SQL_STATE_CODE state);
+
+    // Re-applies the attributes the application set on its handle to a connection a switch moves to.
+    SQLRETURN ApplyHandleAttributes(SQLHDBC wrapped);
 
     virtual bool ShouldUpdateWriterConnection(const HostInfo &current_host) = 0;
 
@@ -95,6 +109,11 @@ private:
     CacheEntry<DBC*> reader_cache_item_ = CacheEntry<DBC*>();
     const std::chrono::milliseconds default_keep_alive_timeout_ = std::chrono::milliseconds(0);
     std::recursive_mutex lock_;
+    // The last error SetStmtError recorded, so an attribute change can report the cause on the connection
+    std::optional<std::pair<std::string, SQL_STATE_CODE>> last_switch_error_;
+    // False while an attribute change switches connections: its failure goes on the connection, and the
+    // application's open statements are left as they are.
+    bool annotate_statements_ = true;
 };
 
 #endif // ABSTRACT_READ_WRITE_SPLITTING_PLUGIN_H

@@ -245,3 +245,29 @@ std::optional<bool> SqlQueryAnalyzer::DoesSetReadOnly(const std::string &stateme
     }
     return does_set_read_only;
 }
+
+bool SqlQueryAnalyzer::IsReadOnlyStatement(const std::string& statement)
+{
+    // Split here: ParseMultiStatement drops the text after the last semicolon
+    const std::string text = ReplaceComments(RDS_STR_UPPER(statement));
+    bool any = false;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = std::min(text.find(';', start), text.size());
+        const std::string_view single = SkipWhitespace(std::string_view(text).substr(start, end - start));
+        start = end + 1;
+        if (single.empty()) {
+            continue;
+        }
+        any = true;
+        const bool reads = single.starts_with("SELECT ") || single.starts_with("SELECT\t") || single.starts_with("SELECT\n")
+            || single.starts_with("SHOW ");
+        // Locking reads, and SELECT ... INTO (a table, a file or a variable), are not plain reads
+        if (!reads || single.find(" INTO ") != std::string_view::npos
+            || single.find(" FOR UPDATE") != std::string_view::npos
+            || single.find(" FOR SHARE") != std::string_view::npos) {
+            return false;
+        }
+    }
+    return any;
+}

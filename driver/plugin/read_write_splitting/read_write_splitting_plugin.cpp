@@ -99,8 +99,7 @@ SQLRETURN ReadWriteSplittingPlugin::InitializeWriterConnection() {
     }
 
     SetWriterConnection(conn, host_info);
-    SwitchCurrentConnectionTo(conn, host_info);
-    return ret;
+    return SwitchCurrentConnectionTo(conn, host_info);
 }
 
 SQLRETURN ReadWriteSplittingPlugin::InitializeReaderConnection() {
@@ -160,8 +159,7 @@ SQLRETURN ReadWriteSplittingPlugin::OpenNewReaderConnection() {
 
     LOG(INFO) << "Successfully connected to a new reader host: '" << host_info.GetHost() << "'";
     SetReaderConnection(conn, host_info);
-    SwitchCurrentConnectionTo(conn, host_info);
-    return ret;
+    return SwitchCurrentConnectionTo(conn, host_info);
 }
 
 void ReadWriteSplittingPlugin::CloseReaderIfNecessary() {

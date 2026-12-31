@@ -235,6 +235,13 @@ SQLRETURN DefaultPlugin::Execute(
     }
     NoteStatementResult(dbc, res.fn_result);
 
+    // With autocommit off the base driver begins a transaction with the first statement after a commit or rollback,
+    // which no BEGIN of the application announces. Only a statement that may write needs the transaction tracked:
+    // a plain read leaves nothing to lose when the connection changes.
+    if (!dbc->auto_commit && !SqlQueryAnalyzer::IsReadOnlyStatement(query)) {
+        dbc->transaction_status = TRANSACTION_OPEN;
+    }
+
     // Supports checking for transaction changes only if it was a direct execute
     if (SQL_SUCCEEDED(res.fn_result) && !query.empty()) {
         if (SqlQueryAnalyzer::DoesOpenTransaction(query)) {

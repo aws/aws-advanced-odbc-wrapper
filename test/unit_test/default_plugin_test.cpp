@@ -340,6 +340,31 @@ TEST_F(DefaultPluginTest, Execute_NewBaseStatementGetsTheWholeCursorName) {
 }
 #endif // UNICODE
 
+// With autocommit off, a statement that may write begins a transaction the application never announces with a BEGIN.
+// A plain read leaves nothing to lose, so the connection can still change.
+TEST_F(DefaultPluginTest, Execute_AutocommitOff_WriteOpensATransaction) {
+    struct Case { bool auto_commit; const char* sql; TRANSACTION_STATUS expected; };
+    const Case cases[] = {
+        {true, "INSERT INTO t VALUES (1)", TRANSACTION_CLOSED},
+        {false, "INSERT INTO t VALUES (1)", TRANSACTION_OPEN},
+        {false, "SELECT COUNT(*) FROM t", TRANSACTION_CLOSED},
+        {false, "SELECT * FROM t FOR UPDATE", TRANSACTION_OPEN},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(std::string(c.auto_commit ? "autocommit on: " : "autocommit off: ") + c.sql);
+        DBC& dbc = NewHandle();
+        dbc.wrapped_dbc = &fake_handle;
+        dbc.auto_commit = c.auto_commit;
+        dbc.transaction_status = TRANSACTION_CLOSED;
+        STMT stmt;
+        stmt.dbc = &dbc;
+        std::vector<SQLTCHAR> text = AppString(c.sql);
+
+        DefaultPlugin(&dbc).Execute(&stmt, text.data(), SQL_NTS);
+        EXPECT_EQ(c.expected, dbc.transaction_status);
+    }
+}
+
 namespace {
     const std::string INSTANCE_HOST = "instance-1.example.com";
 
