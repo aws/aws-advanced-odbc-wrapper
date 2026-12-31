@@ -54,6 +54,13 @@ public:
         SQLPOINTER     ValuePtr,
         SQLINTEGER     StringLength);
 
+    virtual std::optional<SQLRETURN> TryGetConnectAttr(
+        SQLHDBC        ConnectionHandle,
+        SQLINTEGER     Attribute,
+        SQLPOINTER     ValuePtr,
+        SQLINTEGER     BufferLength,
+        SQLINTEGER *   StringLengthPtr);
+
     virtual std::optional<SQLRETURN> TryGetInfo(
         SQLHDBC        ConnectionHandle,
         SQLUSMALLINT   InfoType,

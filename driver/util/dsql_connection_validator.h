@@ -32,7 +32,8 @@ namespace DsqlConnectionValidator {
     // an INFO line for RDS_AUTH_TYPE=SECRETS_MANAGER and a WARNING for an explicit non-DSQL DATABASE_DIALECT.
     std::string Validate(const std::map<std::string, std::string>& conn_attr);
 
-    // For RDS_InitializeConnection: expands an Aurora DSQL cluster ID, then runs Validate, then checks that a handle
+    // For RDS_InitializeConnection: expands an Aurora DSQL cluster ID, then runs Validate, then checks that
+    // ENABLE_OCC_RETRY=1 and a MAX_CONNECTION_LIFETIME other than 0 are set only for Aurora DSQL, then that a handle
     // first used to connect to Aurora DSQL connects only to Aurora DSQL, and the reverse. On a problem, logs it, sets
     // the diagnostic on dbc (08001, or 28000 for a cluster ID without a region) and returns false.
     bool CheckSettings(DBC* dbc);
