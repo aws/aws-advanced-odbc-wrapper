@@ -75,6 +75,8 @@ protected:
     std::vector<HostInfo> FetchTopologyUpdateCache(SQLHDBC hdbc);
     void UpdateTopologyCache(const std::vector<HostInfo>& hosts);
     std::string ConnForHost(const std::string& new_host) const;
+    // Sets the hdbc for unit testing.
+    void SetConnections(SQLHDBC main_hdbc, SQLHDBC writer_hdbc, SQLHDBC reader_hdbc);
 
 private:
     class NodeMonitoringThread;
@@ -150,7 +152,7 @@ private:
     std::atomic<bool> is_writer_connection_;
     SQLHENV henv_;
     SQLHDBC hdbc_;
-    std::mutex hdbc_mutex_;
+    mutable std::mutex hdbc_mutex_;
     std::shared_ptr<SQLHDBC> main_hdbc_;
     std::shared_ptr<HostInfo> main_writer_host_info_;
 
