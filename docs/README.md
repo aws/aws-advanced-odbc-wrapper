@@ -11,6 +11,7 @@
         - [Aurora DSQL Authentication Plugin](./using-the-aws-odbc-wrapper/plugins/aurora-dsql-authentication-plugin.md)
         - [Aurora Initial Connection Strategy Plugin](./using-the-aws-odbc-wrapper/plugins/aurora-initial-connection-strategy-plugin.md)
         - [Blue Green Plugin](./using-the-aws-odbc-wrapper/plugins/blue-green-plugin.md)
+        - [Connection Lifetime Plugin](./using-the-aws-odbc-wrapper/plugins/connection-lifetime-plugin.md)
         - [Custom Endpoint Plugin](./using-the-aws-odbc-wrapper/plugins/custom-endpoint-plugin.md)
         - [Failover Plugin](./using-the-aws-odbc-wrapper/plugins/failover-plugin.md)
         - [IAM Authentication Plugin](./using-the-aws-odbc-wrapper/plugins/iam-authentication-plugin.md)

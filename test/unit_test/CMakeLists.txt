@@ -43,6 +43,7 @@ set(TEST_SUITE
     ${CMAKE_CURRENT_SOURCE_DIR}/cluster_topology_monitor_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_map_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_stack_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/connection_lifetime_plugin_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/connection_string_helper_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_service_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_monitor_test.cpp

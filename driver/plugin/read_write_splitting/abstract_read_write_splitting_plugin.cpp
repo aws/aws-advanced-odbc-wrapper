@@ -114,7 +114,9 @@ SQLRETURN AbstractReadWriteSplittingPlugin::Execute(SQLHSTMT StatementHandle, SQ
     this->current_connection_ = dbc->wrapped_dbc;
 
     SQLRETURN ret = SQL_SUCCESS;
-    if (read_only.has_value()) {
+    // CONN_DOWN: the driver closed the connection (CONNECTION_LIFETIME_ACTION=CLOSE), and it stays closed until the
+    // application connects again. Switching would open a connection that no statement can use.
+    if (read_only.has_value() && dbc->conn_status != CONN_DOWN) {
         {
             const std::lock_guard<std::recursive_mutex> lock_guard(lock_);
             ret = SwitchConnectionIfRequired(read_only.value(), curr_host);

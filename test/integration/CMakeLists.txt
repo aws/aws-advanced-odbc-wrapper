@@ -53,6 +53,7 @@ if(BUILD_FAILOVER)
         ${CMAKE_CURRENT_SOURCE_DIR}/../common/toxiproxy_helper.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/base_failover_integration_test.h
         ${CMAKE_CURRENT_SOURCE_DIR}/aurora_initial_connection_strategy_integration_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/connection_lifetime_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/custom_endpoint_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/failover_integration_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/read_write_splitting_integration_test.cpp

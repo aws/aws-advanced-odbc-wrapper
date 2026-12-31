@@ -66,6 +66,8 @@ set(INC
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/blue_green/blue_green_role.h
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/blue_green/blue_green_status_provider.h
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/blue_green/blue_green_status.h
+    ## Connection Lifetime
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/connection_lifetime/connection_lifetime_plugin.h
     ## Custom Endpoint
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/custom_endpoint/custom_endpoint_monitor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/custom_endpoint/custom_endpoint_plugin.h
@@ -106,6 +108,7 @@ set(INC
     ${CMAKE_CURRENT_SOURCE_DIR}/util/cluster_helper.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/concurrent_map.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/concurrent_stack.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/util/connection_lifetime_tracker.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/connection_string_helper.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/connection_string_keys.h
     ${CMAKE_CURRENT_SOURCE_DIR}/util/core_service.h
@@ -193,6 +196,8 @@ set(SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/blue_green/blue_green_role.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/blue_green/blue_green_status_provider.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/blue_green/blue_green_status.cpp
+    ## Connection Lifetime
+    ${CMAKE_CURRENT_SOURCE_DIR}/plugin/connection_lifetime/connection_lifetime_plugin.cpp
     ## Custom Endpoint
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/custom_endpoint/custom_endpoint_monitor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/plugin/custom_endpoint/custom_endpoint_plugin.cpp
@@ -232,6 +237,7 @@ set(SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/util/aws_sdk_helper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/cache_key_util.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/cluster_helper.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/util/connection_lifetime_tracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/connection_string_helper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/core_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/util/dsql_auth_provider.cpp

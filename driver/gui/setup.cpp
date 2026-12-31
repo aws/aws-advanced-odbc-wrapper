@@ -53,7 +53,8 @@ enum TabSelection {
     AURORA_INITIAL_CONNECTION_STRATEGY,
     BLUE_GREEN,
     RW_SPLITTING,
-    DSQL_SETTINGS
+    DSQL_SETTINGS,
+    CONNECTION_LIFETIME
 };
 
 enum AuthModeSelection {
@@ -269,6 +270,12 @@ const std::map<std::string, std::pair<int, ControlType>> CONNECTION_LIFETIME_KEY
     {KEY_MAX_CONNECTION_LIFETIME, {IDC_MAX_CONNECTION_LIFETIME, EDIT_TEXT}}
 };
 
+const std::map<std::string, std::pair<int, ControlType>> CONNECTION_LIFETIME_PLUGIN_KEYS = {
+    {KEY_ENABLE_CONNECTION_LIFETIME, {IDC_ENABLE_CONNECTION_LIFETIME, CHECK}},
+    {KEY_CONNECTION_LIFETIME_MS, {IDC_CONNECTION_LIFETIME_MS, EDIT_TEXT}},
+    {KEY_CONNECTION_LIFETIME_ACTION, {IDC_CONNECTION_LIFETIME_ACTION, COMBO}}
+};
+
 const std::vector<std::pair<std::string, std::string>> AWS_AUTH_MODES = {
     {"Database", ""},
     {"IAM", VALUE_AUTH_IAM},
@@ -334,6 +341,12 @@ const std::vector<std::pair<std::string, std::string>> RW_HOST_SELECTOR_MODES = 
     {"Highest Weight", VALUE_HIGHEST_WEIGHT_HOST_SELECTOR}
 };
 
+const std::vector<std::pair<std::string, std::string>> CONNECTION_LIFETIME_ACTIONS = {
+    {"", ""},
+    {"Reconnect", VALUE_CONNECTION_LIFETIME_ACTION_RECONNECT},
+    {"Close", VALUE_CONNECTION_LIFETIME_ACTION_CLOSE}
+};
+
 HINSTANCE ghInstance;
 HWND tab_control;
 HWND aws_auth_tab;
@@ -344,6 +357,7 @@ HWND aurora_initial_connection_strategy_tab;
 HWND blue_green_tab;
 HWND rw_splitting_tab;
 HWND dsql_settings_tab;
+HWND connection_lifetime_tab;
 HWND main_win;
 
 std::string driver;
@@ -435,6 +449,8 @@ std::string GetControlValue(HWND hwnd, std::pair<int, ControlType> pair)
                         return RW_SPLIT_MODES[selection].second;
                     case IDC_RW_HOST_SELECTOR:
                         return RW_HOST_SELECTOR_MODES[selection].second;
+                    case IDC_CONNECTION_LIFETIME_ACTION:
+                        return CONNECTION_LIFETIME_ACTIONS[selection].second;
                     default:
                         break;
                 }
@@ -657,6 +673,13 @@ std::string GetDsn(bool test_conn)
         }
     }
 
+    for (const auto& keys : CONNECTION_LIFETIME_PLUGIN_KEYS) {
+        value = GetControlValue(connection_lifetime_tab, keys.second);
+        if (!value.empty()) {
+            conn_str = AddKeyToConnectionString(conn_str, keys.first, value, test_conn);
+        }
+    }
+
     conn_str = AddKeyToConnectionString(conn_str, KEY_RDS_TEST_CONN, VALUE_BOOL_TRUE, test_conn);
 
     return conn_str;
@@ -801,6 +824,9 @@ bool SaveDsn()
             }
             for (const auto& keys : CONNECTION_LIFETIME_KEYS) {
                 SaveKey(dsn.c_str(), keys.first.c_str(), GetControlValue(dsql_settings_tab, keys.second).c_str());
+            }
+            for (const auto& keys : CONNECTION_LIFETIME_PLUGIN_KEYS) {
+                SaveKey(dsn.c_str(), keys.first.c_str(), GetControlValue(connection_lifetime_tab, keys.second).c_str());
             }
 
             // Deprecated attributes are not offered by the dialog, remove those saved by an earlier version
@@ -972,6 +998,67 @@ BOOL CustomEndpointDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     switch (msg) {
         HANDLE_MSG(hwnd, WM_INITDIALOG, CustomEndpointTabInit);
         HANDLE_MSG(hwnd, WM_COMMAND, HandleCustomEndpointInteraction);
+    default:
+        break;
+    }
+
+    return false;
+}
+
+void HandleEnableConnectionLifetime(HWND hwnd) {
+    HWND check_box = GetDlgItem(hwnd, IDC_ENABLE_CONNECTION_LIFETIME);
+    LRESULT state = Button_GetCheck(check_box);
+    bool show_all = false;
+    if (state == BST_CHECKED) {
+        show_all = true;
+    }
+
+    for (const auto& keys : CONNECTION_LIFETIME_PLUGIN_KEYS) {
+        if (keys.first != KEY_ENABLE_CONNECTION_LIFETIME) {
+            HWND ctrl = GetDlgItem(hwnd, keys.second.first);
+            EnableWindow(ctrl, (show_all) ? TRUE : FALSE);
+        }
+    }
+}
+
+void HandleConnectionLifetimeInteraction(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
+{
+    switch (id) {
+    case IDC_ENABLE_CONNECTION_LIFETIME:
+        HandleEnableConnectionLifetime(hwnd);
+        break;
+    default:
+        break;
+    }
+}
+
+BOOL ConnectionLifetimeTabInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
+{
+    HWND action = GetDlgItem(hwnd, IDC_CONNECTION_LIFETIME_ACTION);
+    for (int i = 0; i < CONNECTION_LIFETIME_ACTIONS.size(); i++) {
+        ComboBox_InsertString(action, i, RDS_TSTR(CONNECTION_LIFETIME_ACTIONS[i].first).c_str());
+    }
+
+    for (const auto& keys : CONNECTION_LIFETIME_PLUGIN_KEYS) {
+        if (keys.second.second == CHECK) {
+            SetInitialCheckBoxValue(hwnd, keys.second.first, keys.first);
+        } else if (keys.second.second == COMBO) {
+            SetInitialComboBoxValue(hwnd, keys.second.first, keys.first, CONNECTION_LIFETIME_ACTIONS);
+        } else {
+            SetInitialEditTextValue(hwnd, keys.second.first, keys.first, "");
+        }
+    }
+
+    HandleEnableConnectionLifetime(hwnd);
+
+    return false;
+}
+
+BOOL ConnectionLifetimeDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg) {
+        HANDLE_MSG(hwnd, WM_INITDIALOG, ConnectionLifetimeTabInit);
+        HANDLE_MSG(hwnd, WM_COMMAND, HandleConnectionLifetimeInteraction);
     default:
         break;
     }
@@ -1465,6 +1552,7 @@ void OnSelChange(HWND hwnd)
     ShowWindow(blue_green_tab, (selection == BLUE_GREEN) ? SW_SHOW : SW_HIDE);
     ShowWindow(rw_splitting_tab, (selection == RW_SPLITTING) ? SW_SHOW : SW_HIDE);
     ShowWindow(dsql_settings_tab, (selection == DSQL_SETTINGS) ? SW_SHOW : SW_HIDE);
+    ShowWindow(connection_lifetime_tab, (selection == CONNECTION_LIFETIME) ? SW_SHOW : SW_HIDE);
 }
 
 BOOL FormMainInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
@@ -1478,6 +1566,7 @@ BOOL FormMainInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
     blue_green_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_BLUE_GREEN), tab_control, (DLGPROC)BlueGreenDlgProc);
     rw_splitting_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_RW_SPLITTING), tab_control, (DLGPROC)RwSplitDlgProc);
     dsql_settings_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_DSQL_SETTINGS), tab_control, (DLGPROC)DsqlSettingsDlgProc);
+    connection_lifetime_tab = CreateDialog(ghInstance, MAKEINTRESOURCE(IDC_TAB_CONNECTION_LIFETIME), tab_control, (DLGPROC)ConnectionLifetimeDlgProc);
 
     if (driver_connect) {
         HWND dsn_text = GetDlgItem(hwnd, IDC_DSN_NAME);
@@ -1510,6 +1599,7 @@ BOOL FormMainInit(HWND hwnd, HWND hwndFocus, LPARAM lParam)
     AddTabToTabControl("Blue Green", tab_control, BLUE_GREEN);
     AddTabToTabControl("Read/Write Splitting", tab_control, RW_SPLITTING);
     AddTabToTabControl("Aurora DSQL", tab_control, DSQL_SETTINGS);
+    AddTabToTabControl("Connection Lifetime", tab_control, CONNECTION_LIFETIME);
 
     SendMessage(tab_control, TCM_SETCURSEL, 0, 0);
     OnSelChange(hwnd);

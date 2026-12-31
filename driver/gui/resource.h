@@ -166,6 +166,10 @@
 #define IDC_OCC_MAX_DELAY               1149
 #define IDC_OCC_JITTER_FACTOR           1150
 #define IDC_MAX_CONNECTION_LIFETIME     1151
+#define IDC_TAB_CONNECTION_LIFETIME     1160
+#define IDC_ENABLE_CONNECTION_LIFETIME  1161
+#define IDC_CONNECTION_LIFETIME_MS      1162
+#define IDC_CONNECTION_LIFETIME_ACTION  1163
 
 // Next default values for new objects
 //
@@ -173,7 +177,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        129
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1152
+#define _APS_NEXT_CONTROL_VALUE         1164
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
