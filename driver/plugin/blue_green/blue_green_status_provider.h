@@ -90,12 +90,14 @@ protected:
     void StartSwitchoverTimer();
     bool IsSwitchoverTimerExpired();
     void LogCurrentContext();
+    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
     std::mutex monitor_mutex_;
     std::atomic<bool> pending_restart_ = false;
     // Set by the destructor to prevent threads from starting afterwards.
     bool stopped_{false};
     std::shared_ptr<std::thread> reset_monitoring_thread_ = nullptr;
     std::shared_ptr<BlueGreenMonitor> monitors_[2];
+    // NOLINTEND(misc-non-private-member-variables-in-classes)
 
 private:
     std::mutex process_lock_guard_;
