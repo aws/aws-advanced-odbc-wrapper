@@ -25,6 +25,7 @@
 #include "../../driver/odbcapi.h"
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/util/odbc_helper.h"
+#include "../../driver/util/plugin_manager.h"
 #include "../../driver/util/plugin_service.h"
 #include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
@@ -120,7 +121,7 @@ protected:
         env_.driver_lib_loader = loader_;
         dbc_ = new DBC();
         dbc_->env = &env_;
-        dbc_->plugin_service = std::make_shared<PluginService>(loader_, &env_, std::map<std::string, std::string>{});
+        dbc_->service_container->SetPluginService(std::make_shared<PluginService>(loader_, &env_, std::map<std::string, std::string>{}));
         stmt_ = new STMT();
         stmt_->dbc = dbc_;
         stmt_->wrapped_stmt = reinterpret_cast<SQLHSTMT>(0x1);
@@ -216,11 +217,11 @@ protected:
 
     void SetUp() override {
         PutDataChunkTest::SetUp();
-        dbc_->plugin_head = &plugin_;
+        dbc_->service_container->SetPluginManager(std::make_shared<PluginManager>(std::shared_ptr<BasePlugin>(&plugin_, [](BasePlugin*) {})));
     }
 
     void TearDown() override {
-        dbc_->plugin_head = nullptr;
+        dbc_->service_container->SetPluginManager(nullptr);
         PutDataChunkTest::TearDown();
     }
 

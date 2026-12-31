@@ -29,6 +29,7 @@
 #include "../../driver/host_list_providers/host_list_provider.h"
 #include "../../driver/odbcapi.h"
 #include "../../driver/util/odbc_helper.h"
+#include "../../driver/util/plugin_manager.h"
 
 class FailoverPluginTest : public ::testing::Test {};
 
@@ -44,7 +45,7 @@ TEST_F(FailoverPluginTest, TopologyMonitorReferenceCountingTest) {
     DBC* dbc = new DBC();
     dbc->env = &env;
     dbc->conn_attr[KEY_CLUSTER_ID] = cluster_id;
-    dbc->plugin_service = mock_plugin_service;
+    dbc->service_container->SetPluginService(mock_plugin_service);
 
     {
         FailoverPlugin plugin1(dbc, nullptr);
@@ -260,8 +261,8 @@ protected:
         dbc_.env = &env_;
         dbc_.conn_status = CONN_NOT_CONNECTED;
         dbc_.transaction_status = TRANSACTION_CLOSED;
-        dbc_.plugin_service = service_;
-        dbc_.plugin_head = &connect_plugin_;
+        dbc_.service_container->SetPluginService(service_);
+        dbc_.service_container->SetPluginManager(std::make_shared<PluginManager>(std::shared_ptr<BasePlugin>(&connect_plugin_, [](BasePlugin*) {})));
         dbc_.conn_attr[KEY_FAILOVER_MODE] = VALUE_FAILOVER_MODE_STRICT_WRITER;
     }
 

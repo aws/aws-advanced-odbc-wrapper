@@ -23,7 +23,8 @@ SQLRETURN RejectConnectRouting::Connect(
     DBC* dbc,
     HostInfo info,
     std::shared_ptr<OdbcHelper> odbc_helper,
-    std::shared_ptr<ConcurrentMap<std::string, BlueGreenStatus>> status_cache)
+    std::shared_ptr<ConcurrentMap<std::string, BlueGreenStatus>> status_cache,
+    const std::shared_ptr<BasePlugin>& plugin_chain)
 {
     const std::string error_msg("Blue/Green Deployment switchover is in progress. New connection can't be opened.");
     throw std::runtime_error(error_msg);

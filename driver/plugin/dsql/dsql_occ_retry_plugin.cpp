@@ -189,10 +189,11 @@ namespace {
     // that can't run counts as an open transaction.
     bool NoTransactionOpen(DBC* dbc)
     {
-        if (!dbc->plugin_service) {
+        const std::shared_ptr<PluginService> plugin_service = dbc->service_container->GetPluginService();
+        if (!plugin_service) {
             return false;
         }
-        const std::shared_ptr<OdbcHelper> helper = dbc->plugin_service->GetOdbcHelper();
+        const std::shared_ptr<OdbcHelper> helper = plugin_service->GetOdbcHelper();
         SQLHSTMT probe = SQL_NULL_HSTMT;
         if (!SQL_SUCCEEDED(helper->BaseAllocStmt(&dbc->wrapped_dbc, &probe).fn_result) || probe == SQL_NULL_HSTMT) {
             return false;
