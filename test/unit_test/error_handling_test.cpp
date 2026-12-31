@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,6 +27,7 @@
 #include "../../driver/plugin/base_plugin.h"
 #include "../../driver/util/connection_string_keys.h"
 #include "../../driver/util/plugin_service.h"
+#include "../../driver/util/rds_lib_loader.h"
 #include "../../driver/util/rds_strings.h"
 
 class ErrorHandlingTest : public testing::Test {
@@ -614,6 +617,49 @@ TEST_F(ErrorHandlingTest, GetInfo_FourByteAppGetsFourByteCharacters) {
     }
     EXPECT_EQ(0u, buf[name.size()]);
     EXPECT_EQ(static_cast<SQLSMALLINT>(name.size() * sizeof(uint32_t)), length);
+}
+
+namespace {
+// Stands in for the base driver's SQLGetInfo: a numeric value that fills the BufferLength bytes it is given, with
+// no string length.
+SQLRETURN FillingGetInfo(SQLHDBC, SQLUSMALLINT, SQLPOINTER value, SQLSMALLINT buffer_length, SQLSMALLINT* length) {
+    std::memset(value, 0x11, static_cast<size_t>(buffer_length));
+    if (length != nullptr) {
+        *length = 0;
+    }
+    return SQL_SUCCESS;
+}
+
+class GetInfoBaseDriver : public RdsLibLoader {
+public:
+    RdsPlatform::FuncHandle GetFunction(const std::string& name) override {
+        return name == RdsFuncNames::GetInfo ? reinterpret_cast<RdsPlatform::FuncHandle>(&FillingGetInfo) : nullptr;
+    }
+};
+}  // namespace
+
+// With a base driver of another character width, the value is converted through a scratch buffer. BufferLength counts
+// bytes, so at most that many are written to the app's buffer: the bytes after it are a canary.
+TEST_F(ErrorHandlingTest, GetInfo_BaseDriverOfOtherWidthWritesOnlyBufferLengthBytes) {
+    auto loader = std::make_shared<GetInfoBaseDriver>();
+    env_->driver_lib_loader = loader;
+    env_->use_4_bytes_user_app = true;  // the base driver's characters are 2 bytes
+    dbc_->plugin_service = std::make_shared<PluginService>(loader, env_, std::map<std::string, std::string>{});
+    dbc_->wrapped_dbc = reinterpret_cast<SQLHDBC>(0x1);
+
+    constexpr size_t BUFFER_BYTES = 8;
+    std::vector<uint8_t> buf(64, 0xAB);
+    SQLSMALLINT length = -1;
+
+    EXPECT_EQ(SQL_SUCCESS, RDS_SQLGetInfo(dbc_, SQL_MAX_DRIVER_CONNECTIONS, buf.data(),
+        static_cast<SQLSMALLINT>(BUFFER_BYTES), &length));
+    for (size_t i = 0; i < BUFFER_BYTES; i++) {
+        EXPECT_EQ(0x11, buf[i]) << "at " << i;
+    }
+    for (size_t i = BUFFER_BYTES; i < buf.size(); i++) {
+        EXPECT_EQ(0xAB, buf[i]) << "past the buffer, at " << i;
+    }
+    dbc_->wrapped_dbc = nullptr;
 }
 #else
 TEST_F(ErrorHandlingTest, GetInfo_CutValueIsATerminatedPrefixWithARecord) {
